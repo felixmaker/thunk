@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "vc_ltl": {
+    "latest": "5.3.1",
+    "versions": {
+      "5.3.1": {
+        "url": "https://github.com/Chuyu-Team/VC-LTL5/releases/download/v5.3.1/VC-LTL-Binary.7z",
+        "format": "7z",
+        "paths": {
+          "win2k-x86": "TargetPlatform/5.1.2600.0/lib/Win32",
+          "win2k-x64": "TargetPlatform/5.2.3790.0/lib/x64",
+          "xp-x86": "TargetPlatform/5.1.2600.0/lib/Win32",
+          "xp-x64": "TargetPlatform/5.2.3790.0/lib/x64",
+          "vista-x86": "TargetPlatform/6.0.6000.0/lib/Win32",
+          "vista-x64": "TargetPlatform/6.0.6000.0/lib/x64",
+          "win7-x86": "TargetPlatform/6.0.6000.0/lib/Win32",
+          "win7-x64": "TargetPlatform/6.0.6000.0/lib/x64",
+          "win8-x86": "TargetPlatform/6.2.9200.0/lib/Win32",
+          "win8-x64": "TargetPlatform/6.2.9200.0/lib/x64",
+          "win10-x86": "TargetPlatform/10.0.10240.0/lib/Win32",
+          "win10-x64": "TargetPlatform/10.0.10240.0/lib/x64",
+          "win10-arm64": "TargetPlatform/10.0.10240.0/lib/ARM64",
+          "20h1-x86": "TargetPlatform/10.0.19041.0/lib/Win32",
+          "20h1-x64": "TargetPlatform/10.0.19041.0/lib/x64",
+          "20h1-arm64": "TargetPlatform/10.0.19041.0/lib/ARM64"
+        }
+      }
+    }
+  },
+  "yy_thunks": {
+    "latest": "1.1.9",
+    "versions": {
+      "1.1.9": {
+        "url": "https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.1.9/YY-Thunks-Objs.zip",
+        "format": "zip",
+        "paths": {
+          "win2k-x86": "objs/x86/YY_Thunks_for_Win2K.obj",
+          "xp-x86": "objs/x86/YY_Thunks_for_WinXP.obj",
+          "xp-x64": "objs/x64/YY_Thunks_for_WinXP.obj",
+          "vista-x86": "objs/x86/YY_Thunks_for_Vista.obj",
+          "vista-x64": "objs/x64/YY_Thunks_for_Vista.obj",
+          "win7-x86": "objs/x86/YY_Thunks_for_Win7.obj",
+          "win7-x64": "objs/x64/YY_Thunks_for_Win7.obj",
+          "win8-x86": "objs/x86/YY_Thunks_for_Win8.obj",
+          "win8-x64": "objs/x64/YY_Thunks_for_Win8.obj",
+          "win10-x86": "objs/x86/YY_Thunks_for_Win10.0.10240.obj",
+          "win10-x64": "objs/x64/YY_Thunks_for_Win10.0.10240.obj",
+          "20h1-x86": "objs/x86/YY_Thunks_for_Win10.0.19041.obj",
+          "20h1-x64": "objs/x64/YY_Thunks_for_Win10.0.19041.obj"
+        }
+      }
+    }
+  }
+}

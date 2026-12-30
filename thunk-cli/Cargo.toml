@@ -9,11 +9,22 @@ keywords = ["build-dependencies"]
 readme = "README.md"
 repository = "https://github.com/felixmaker/thunk"
 documentation = "https://docs.rs/thunk-rs"
+default-run = "thunk"
 
 [[bin]]
 path = "src/main.rs"
 name = "thunk"
 
+[[bin]]
+path = "src/bin/cargo-thunk.rs"
+name = "cargo-thunk"
+
 [dependencies]
 anyhow = "1.0.70"
 clap = { version = "4.2.4", features = ["derive"] }
+thunk-core = { path = "../thunk-core" }
+
+[features]
+default = ["native-download"]
+native-download = ["thunk-core/native-download"]
+external-download = ["thunk-core/external-download"]

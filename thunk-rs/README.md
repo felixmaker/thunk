@@ -1,26 +1,24 @@
-# thunk: Thunk the Rust program to support old Windows platforms!
+# thunk-rs
 
-## How does it work?
+`build.rs` adapter for compiling Rust `*-pc-windows-msvc` projects to run on older Windows versions using [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5) and [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks).
 
-Thunk uses [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5) and [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) to build program that supports even Windows XP. So, how does it work?
+## What It Does
 
- - Add VC-LTL to the library search path
- - Use YY-Thunks to remedy API that old platform that does not exist
+- Resolves VC-LTL5 and YY-Thunks from `VC_LTL`/`YY_THUNKS` environment variables, the global cache (shared with `thunk-cli`), or downloads them using the enabled backend.
+- Reads version metadata and internal library/object paths from `manifest.json` with optional SHA-256 verification.
+- Verifies target library directories and `.obj` files exist before emitting `cargo::rustc-link-search` and `cargo::rustc-link-arg` directives.
 
-Note: Thunk does not guarantee the compiled program work or work accurately on old platforms. 
-**USE AT YOUR OWN RISK!**
+Note: `thunk-rs` cannot guarantee that every crate or application compiles or runs cleanly on older Windows versions. Test on the target OS.
 
 ## Usage
 
-Step1: Ensure command line tools `curl` and `7z` can be found in `PATH` (only needed when using the default `external-download` backend and `VC_LTL` / `YY_THUNKS` are not set in environment variables). Alternatively, enable the `native-download` feature to download and extract in Rust without external tools.
+Add `thunk-rs` as a build dependency:
 
-Step2: Add thunk as a build dependency:
-
-```
+```sh
 cargo add thunk-rs --build
 ```
 
-Step3: Create a build script build.rs:
+Create `build.rs`:
 
 ```rust,ignore
 fn main() {
@@ -28,36 +26,33 @@ fn main() {
 }
 ```
 
-Then, your program should run on Windows XP.
-
-## Feature
+## Features
 
 ### Target OS
- - `win2k` (alias: `windows_2000`): Enables VC-LTL5 and YY-Thunks to support Windows 2000 (x86 only for YY-Thunks)
- - `xp` (alias: `windows_xp`): Enables VC-LTL5 and YY-Thunks to support Windows XP (default)
- - `vista` (alias: `windows_vista`): Enables VC-LTL5 and YY-Thunks to support Windows Vista
- - `win7`: Enables VC-LTL5 and YY-Thunks to support Windows 7
- - `win8`: Enables VC-LTL5 and YY-Thunks to support Windows 8
- - `win10_10240` (alias: `win10`): Enables VC-LTL5 and YY-Thunks to support Windows 10 (1507)
- - `win10_19041`: Enables VC-LTL5 and YY-Thunks to support Windows 10 (20H1)
+- `win2k` (alias: `windows_2000`): Windows 2000 (YY-Thunks is x86 only).
+- `xp` (alias: `windows_xp`): Windows XP (default).
+- `vista` (alias: `windows_vista`): Windows Vista.
+- `win7`: Windows 7.
+- `win8`: Windows 8.
+- `win10_10240` (alias: `win10`): Windows 10 (1507).
+- `win10_19041`: Windows 10 (20H1).
 
-### Download backend
- - `external-download`: Downloads and extracts with external `curl` and `7z` (default via `default-download`)
- - `native-download`: Downloads and extracts in Rust using `reqwest`, `sevenz-rust2`, and `zip` (takes priority over `external-download` if both are enabled)
- - Disabling default features without enabling either download backend works when `VC_LTL` / `YY_THUNKS` environment variables point to local directories.
+### Download Backend
+- `external-download`: Downloads and extracts using external `curl` and `7z` (default via `default-download`).
+- `native-download`: Downloads and extracts in Rust using `reqwest`, `sevenz-rust2`, and `zip` (takes priority if both are enabled).
+- Disabling default features without enabling either backend works offline when `VC_LTL`/`YY_THUNKS` or the global cache already exist.
 
 ### Other
- - `vc_ltl_only`: Enables VC-LTL5 only to make the final executable run without VC runtime installed.
- - `lib`: Enables this when compiling a library.
- - `subsystem_windows`: Enables this when you want to hide console (release builds).
+- `vc_ltl_only`: Enables VC-LTL5 only (skips YY-Thunks).
+- `lib`: Skips setting `/SUBSYSTEM` when building a library.
+- `subsystem_windows`: Sets `/SUBSYSTEM:WINDOWS` and `/ENTRY:mainCRTStartup` for release builds.
 
 ## Environment Variables
 
- - `VC_LTL` / `YY_THUNKS`: Path to a local pre-extracted VC-LTL5 / YY-Thunks directory (skips downloading).
- - `VC_LTL_URL` / `YY_THUNKS_URL`: Override download URLs.
- - `VC_LTL_DOWNLOAD_VERSION` / `YY_THUNKS_DOWNLOAD_VERSION`: Override default download versions.
+- `VC_LTL` / `YY_THUNKS`: Local pre-extracted VC-LTL5 / YY-Thunks directory (skips download).
+- `VC_LTL_URL` / `YY_THUNKS_URL`: Override download URLs.
+- `VC_LTL_DOWNLOAD_VERSION` / `YY_THUNKS_DOWNLOAD_VERSION`: Override download versions.
+- `THUNK_CACHE_DIR`: Override the global cache directory.
+- `THUNK_MANIFEST_URL`: Override the remote `manifest.json` URL.
 
-## Test Status
-
- - VC-LTL5: >= 5.1.1-Beta2 (default download: 5.3.1)
- - YY-Thunks: >= 1.1.1-Beta1 (default download: 1.1.9)
+See the root [README.md](../README.md) ([中文文档](../readme-chinese.md)) for full documentation and acknowledgements.

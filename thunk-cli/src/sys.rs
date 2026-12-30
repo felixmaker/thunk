@@ -1,191 +1,6 @@
-use std::fmt;
-use std::path::PathBuf;
-
 use anyhow::Result;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OS {
-    WindowsXP,
-    WindowsVista,
-    Windows7,
-    Windows8,
-    Windows10,
-    Windows10_20H1,
-}
-
-impl OS {
-    pub fn from_str(text: &str) -> Self {
-        match text.to_lowercase().as_str() {
-            "windows xp" | "winxp" | "xp" | "5.1" | "5.2" | "2600" | "3790" | "2003" => {
-                OS::WindowsXP
-            }
-            "windows vista" | "winvista" | "vista" | "6.0" | "6000" | "2008" => OS::WindowsVista,
-            "windows 7" | "win7" | "7" | "6.1" | "7600" | "2008r2" => OS::Windows7,
-            "windows 8" | "win8" | "8" | "6.2" | "9200" | "2012" => OS::Windows8,
-            "windows 10" | "win10" | "10" | "10240" | "2016" | "2019" => OS::Windows10,
-            "windows 10 20h1" | "win10 20h1" | "20h1" | "19041" | "2020" => OS::Windows10_20H1,
-            _ => OS::WindowsXP,
-        }
-    }
-}
-
-impl fmt::Display for OS {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            OS::WindowsXP => write!(f, "XP"),
-            OS::WindowsVista => write!(f, "Vista"),
-            OS::Windows7 => write!(f, "7"),
-            OS::Windows8 => write!(f, "8"),
-            OS::Windows10 => write!(f, "10"),
-            OS::Windows10_20H1 => write!(f, "10_20h1"),
-        }
-    }
-}
-
-impl From<String> for OS {
-    fn from(value: String) -> Self {
-        Self::from_str(&value)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Arch {
-    Win32,
-    X64,
-    ARM64,
-}
-
-impl Arch {
-    pub fn from_str(text: &str) -> Self {
-        match text.to_ascii_lowercase().as_str() {
-            "win32" | "32" | "x86" | "86" | "i686" | "x32" => Arch::Win32,
-            "64" | "x64" | "x86_64" | "x8664" | "amd64" => Arch::X64,
-            "arm" | "aarch64" | "arm64" => Arch::ARM64,
-            _ => Arch::Win32,
-        }
-    }
-
-    pub fn from_rust_target(host: &str) -> Result<Arch> {
-        match host.to_ascii_lowercase().as_str() {
-            "i686-pc-windows-msvc" => Ok(Arch::Win32),
-            "x86_64-pc-windows-msvc" => Ok(Arch::X64),
-            "aarch64-pc-windows-msvc" => Ok(Arch::ARM64),
-            _ => Err(anyhow::anyhow!("Host {} is not support!", host)),
-        }
-    }
-
-    pub fn to_rust_target(self) -> Option<String> {
-        match self {
-            Arch::Win32 => Some("i686-pc-windows-msvc".to_owned()),
-            Arch::X64 => Some("x86_64-pc-windows-msvc".to_owned()),
-            Arch::ARM64 => Some("aarch64-pc-windows-msvc".to_owned()),
-        }
-    }
-}
-
-impl fmt::Display for Arch {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Win32 => write!(f, "Win32"),
-            Self::X64 => write!(f, "x64"),
-            Self::ARM64 => write!(f, "ARM64"),
-        }
-    }
-}
-
-impl From<String> for Arch {
-    fn from(value: String) -> Self {
-        Self::from_str(&value)
-    }
-}
-
-pub fn get_vc_ltl_os_lib_path(os: OS, arch: Arch) -> Option<PathBuf> {
-    match (os, arch) {
-        (OS::WindowsXP, Arch::Win32) => Some("TargetPlatform/5.1.2600.0/lib/Win32"),
-        (OS::WindowsXP, Arch::X64) => Some("TargetPlatform/5.2.3790.0/lib/x64"),
-
-        (OS::WindowsVista | OS::Windows7, Arch::Win32) => {
-            Some("TargetPlatform/6.0.6000.0/lib/Win32")
-        }
-        (OS::WindowsVista | OS::Windows7, Arch::X64) => Some("TargetPlatform/6.0.6000.0/lib/x64"),
-
-        (OS::Windows8, Arch::Win32) => Some("TargetPlatform/6.2.9200.0/lib/Win32"),
-        (OS::Windows8, Arch::X64) => Some("TargetPlatform/6.2.9200.0/lib/x64"),
-        // (OS::Windows8, Arch::ARM) => Some("TargetPlatform/6.2.9200.0/lib/ARM"),
-        (OS::Windows10, Arch::Win32) => Some("TargetPlatform/10.0.10240.0/lib/Win32"),
-        (OS::Windows10, Arch::X64) => Some("TargetPlatform/10.0.10240.0/lib/x64"),
-        (OS::Windows10, Arch::ARM64) => Some("TargetPlatform/10.0.10240.0/lib/ARM64"),
-
-        (OS::Windows10_20H1, Arch::Win32) => Some("TargetPlatform/10.0.19041.0/lib/Win32"),
-        (OS::Windows10_20H1, Arch::X64) => Some("TargetPlatform/10.0.19041.0/lib/x64"),
-        (OS::Windows10_20H1, Arch::ARM64) => Some("TargetPlatform/10.0.19041.0/lib/ARM64"),
-        _ => None,
-    }
-    .map(PathBuf::from)
-}
-
-pub fn get_yy_thunks_obj_path(os: OS, arch: Arch) -> Option<PathBuf> {
-    match (os, arch) {
-        (OS::WindowsXP, Arch::Win32) => Some("objs/x86/YY_Thunks_for_WinXP.obj"),
-        (OS::WindowsXP, Arch::X64) => Some("objs/x64/YY_Thunks_for_WinXP.obj"),
-        (OS::WindowsVista, Arch::Win32) => Some("objs/x86/YY_Thunks_for_Vista.obj"),
-        (OS::WindowsVista, Arch::X64) => Some("objs/x64/YY_Thunks_for_Vista.obj"),
-        (OS::Windows7, Arch::Win32) => Some("objs/x86/YY_Thunks_for_Win7.obj"),
-        (OS::Windows7, Arch::X64) => Some("objs/x64/YY_Thunks_for_Win7.obj"),
-        (OS::Windows8, Arch::Win32) => Some("objs/x86/YY_Thunks_for_Win8.obj"),
-        (OS::Windows8, Arch::X64) => Some("objs/x64/YY_Thunks_for_Win8.obj"),
-        (OS::Windows10, Arch::Win32) => Some("objs/x86/YY_Thunks_for_Win10.0.10240.obj"),
-        (OS::Windows10, Arch::X64) => Some("objs/x64/YY_Thunks_for_Win10.0.10240.obj"),
-        (OS::Windows10_20H1, Arch::Win32) => Some("objs/x86/YY_Thunks_for_Win10.0.19041.obj"),
-        (OS::Windows10_20H1, Arch::X64) => Some("objs/x64/YY_Thunks_for_Win10.0.19041.obj"),
-        _ => None,
-    }
-    .map(PathBuf::from)
-}
-
-pub fn get_os_version(os: OS, arch: Arch) -> Option<String> {
-    match (os, arch) {
-        (OS::WindowsXP, Arch::Win32) => Some("5.01".to_owned()),
-        (OS::WindowsXP, Arch::X64) => Some("5.02".to_owned()),
-        (OS::WindowsVista, _) => Some("6.00".to_owned()),
-        (OS::Windows7, _) => Some("6.01".to_owned()),
-        (OS::Windows8, _) => Some("6.02".to_owned()),
-        (OS::Windows10, _) => Some("10.0".to_owned()),
-        (OS::Windows10_20H1, _) => Some("10.0".to_owned()),
-        _ => None,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Subsystem {
-    Windows,
-    Console,
-}
-
-impl Subsystem {
-    pub fn from_str(subsystem: &str) -> Self {
-        match subsystem.to_lowercase().as_ref() {
-            "window" | "windows" | "win" | "w" | "gui" | "g" | "ui" | "u" => Self::Windows,
-            "console" | "command" | "line" | "c" => Self::Console,
-            _ => Self::Console,
-        }
-    }
-}
-
-impl fmt::Display for Subsystem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Subsystem::Windows => write!(f, "WINDOWS"),
-            Subsystem::Console => write!(f, "CONSOLE"),
-        }
-    }
-}
-
-impl From<String> for Subsystem {
-    fn from(value: String) -> Self {
-        Self::from_str(&value)
-    }
-}
+pub use thunk_core::{Subsystem, TargetArch as Arch, TargetOs as OS};
 
 pub fn get_default_arch() -> Result<Arch> {
     get_default_arch_from_rustup()
@@ -205,7 +20,7 @@ fn get_default_arch_from_rustup() -> Result<Arch> {
     let host = first
         .get(1)
         .ok_or_else(|| anyhow::anyhow!("Thunk is outdated"))?;
-    Arch::from_rust_target(host)
+    Arch::from_rust_target(host).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 pub fn get_arch_from_args<I, S>(args: I) -> Result<Arch>
@@ -217,7 +32,7 @@ where
     let mut has_target = false;
     for arg in args {
         if arg.as_ref().starts_with("--target") {
-            if arg.as_ref().contains("=") {
+            if arg.as_ref().contains('=') {
                 let target: Vec<&str> = arg.as_ref().split('=').collect();
                 let target = target.get(1);
                 host = target.map(|x| x.to_string());
@@ -225,7 +40,7 @@ where
             } else {
                 has_target = true;
                 continue;
-            };
+            }
         }
         if has_target {
             host = Some(arg.as_ref().to_owned());
@@ -234,7 +49,7 @@ where
     }
 
     let host = host.ok_or_else(|| anyhow::anyhow!("Do not know arch"))?;
-    Arch::from_rust_target(&host)
+    Arch::from_rust_target(&host).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 pub fn get_is_lib_from_args<I, S>(args: I) -> bool
@@ -248,6 +63,17 @@ where
         }
     }
     false
+}
+
+pub fn get_has_target_dir_from_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| {
+        let s = arg.as_ref();
+        s == "--target-dir" || s.starts_with("--target-dir=")
+    })
 }
 
 #[cfg(test)]
@@ -268,10 +94,10 @@ mod tests {
     #[test]
     fn test_get_arch_from_wrong_args() {
         let args: Vec<&str> = vec![];
-        assert!(!get_arch_from_args(&args).is_ok());
+        assert!(get_arch_from_args(&args).is_err());
 
         let args = vec!["target", "i686-pc-windows-msvc"];
-        assert!(!get_arch_from_args(&args).is_ok());
+        assert!(get_arch_from_args(&args).is_err());
     }
 
     #[test]
@@ -281,5 +107,12 @@ mod tests {
 
         let args = vec![""];
         assert!(!get_is_lib_from_args(&args));
+    }
+
+    #[test]
+    fn test_get_has_target_dir_from_args() {
+        assert!(get_has_target_dir_from_args(["--target-dir", "out"]));
+        assert!(get_has_target_dir_from_args(["--target-dir=out"]));
+        assert!(!get_has_target_dir_from_args(["--release"]));
     }
 }

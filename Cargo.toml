@@ -1,5 +1,6 @@
 [workspace]
 members = [
+	"thunk-core",
 	"thunk-cli",
 	"thunk-rs",
 	"sample",
