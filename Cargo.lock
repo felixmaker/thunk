@@ -1207,15 +1207,23 @@ version = "0.3.3"
 dependencies = [
  "anyhow",
  "clap",
+ "thunk-core",
+]
+
+[[package]]
+name = "thunk-core"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "sevenz-rust2",
+ "zip",
 ]
 
 [[package]]
 name = "thunk-rs"
 version = "0.3.5"
 dependencies = [
- "reqwest",
- "sevenz-rust2",
- "zip",
+ "thunk-core",
 ]
 
 [[package]]

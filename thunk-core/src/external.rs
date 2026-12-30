@@ -17,25 +17,25 @@ pub fn download_and_extract(
     out_dir: &Path,
     unpack_dir: &Path,
     _compressed_type: CompressedType, // 7z auto-detects format
-) {
+) -> Result<(), String> {
     let archive_name = format!(
         "{}.archive",
         unpack_dir
             .file_name()
             .and_then(|n| n.to_str())
-            .expect("Invalid unpack directory name")
+            .ok_or_else(|| "Invalid unpack directory name".to_string())?
     );
     let archive_path = out_dir.join(&archive_name);
-    let _guard = TempFileGuard(archive_path.clone());
+    let _guard = TempFileGuard(archive_path);
 
     let curl_status = Command::new("curl")
         .args(["-Lkf", "-o", &archive_name, url])
         .current_dir(out_dir)
         .status()
-        .expect("Curl is needed to download binaries!");
+        .map_err(|e| format!("curl is needed to download binaries: {e}"))?;
 
     if !curl_status.success() {
-        panic!("Download libraries from {:?} failed", url);
+        return Err(format!("Download libraries from {url:?} failed"));
     }
 
     let extract_status = Command::new("7z")
@@ -47,9 +47,11 @@ pub fn download_and_extract(
         ])
         .current_dir(out_dir)
         .status()
-        .expect("7z is needed to unpack libraries!");
+        .map_err(|e| format!("7z is needed to unpack binaries: {e}"))?;
 
     if !extract_status.success() {
-        panic!("Unpack failed!");
+        return Err("Unpack failed".to_string());
     }
+
+    Ok(())
 }

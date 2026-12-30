@@ -1,6 +1,8 @@
 use clap::Parser;
 
 fn main() {
-    let thunk = thunk_cli::ThunkBuilder::parse().build().unwrap();
-    thunk.run();
+    if let Err(err) = thunk_cli::ThunkCli::parse().run() {
+        eprintln!("Error: {err}");
+        std::process::exit(1);
+    }
 }

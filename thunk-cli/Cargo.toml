@@ -17,3 +17,9 @@ name = "thunk"
 [dependencies]
 anyhow = "1.0.70"
 clap = { version = "4.2.4", features = ["derive"] }
+thunk-core = { path = "../thunk-core" }
+
+[features]
+default = ["native-download"]
+native-download = ["thunk-core/native-download"]
+external-download = ["thunk-core/external-download"]
