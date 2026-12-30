@@ -60,11 +60,17 @@ impl Manifest {
         }
         validate_version(&manifest.vc_ltl.latest)?;
         validate_version(&manifest.yy_thunks.latest)?;
-        for ver in manifest.vc_ltl.versions.keys() {
+        for (ver, entry) in &manifest.vc_ltl.versions {
             validate_version(ver)?;
+            if let Some(sha) = &entry.sha256 {
+                crate::normalize_sha256(sha)?;
+            }
         }
-        for ver in manifest.yy_thunks.versions.keys() {
+        for (ver, entry) in &manifest.yy_thunks.versions {
             validate_version(ver)?;
+            if let Some(sha) = &entry.sha256 {
+                crate::normalize_sha256(sha)?;
+            }
         }
         Ok(manifest)
     }

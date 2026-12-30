@@ -1,4 +1,6 @@
 use std::env;
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::Command;
 use std::thread;
 
@@ -12,6 +14,27 @@ use thunk_core::{
 
 mod sys;
 use sys::*;
+
+/// Normalizes CLI arguments so the binary works both as `thunk ...` and as a Cargo subcommand
+/// (`cargo thunk ...`, which invokes `cargo-thunk thunk ...`).
+pub fn normalize_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut iter = args.into_iter();
+    let mut out = Vec::new();
+    if let Some(bin) = iter.next() {
+        let is_cargo_subcommand = Path::new(&bin)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s == "cargo-thunk");
+        out.push(bin);
+        if let Some(first) = iter.next() {
+            if !(is_cargo_subcommand && first == "thunk") {
+                out.push(first);
+            }
+        }
+    }
+    out.extend(iter);
+    out
+}
 
 /// Use Thunk to build your Rust program that runs on old Windows platforms.
 #[derive(Debug, Parser)]
@@ -381,5 +404,39 @@ impl Thunk {
             self.target_dir
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn test_normalize_args_cargo_subcommand() {
+        assert_eq!(
+            normalize_args(os_args(&["cargo-thunk", "thunk", "--os", "xp"])),
+            os_args(&["cargo-thunk", "--os", "xp"])
+        );
+        assert_eq!(
+            normalize_args(os_args(&[
+                "/usr/local/bin/cargo-thunk.exe",
+                "thunk",
+                "cache",
+                "update"
+            ])),
+            os_args(&["/usr/local/bin/cargo-thunk.exe", "cache", "update"])
+        );
+        assert_eq!(
+            normalize_args(os_args(&["cargo-thunk", "install"])),
+            os_args(&["cargo-thunk", "install"])
+        );
+        assert_eq!(
+            normalize_args(os_args(&["thunk", "--os", "xp"])),
+            os_args(&["thunk", "--os", "xp"])
+        );
     }
 }

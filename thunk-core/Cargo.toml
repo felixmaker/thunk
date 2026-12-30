@@ -10,6 +10,7 @@ repository = "https://github.com/felixmaker/thunk"
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 
 # native-download backend — only compiled when the feature is enabled
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "default-tls"], optional = true }

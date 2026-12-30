@@ -17,6 +17,7 @@ pub fn download_and_extract(
     out_dir: &Path,
     unpack_dir: &Path,
     _compressed_type: CompressedType, // 7z auto-detects format
+    expected_sha256: Option<&str>,
 ) -> Result<(), String> {
     let archive_name = format!(
         "{}.archive",
@@ -26,7 +27,7 @@ pub fn download_and_extract(
             .ok_or_else(|| "Invalid unpack directory name".to_string())?
     );
     let archive_path = out_dir.join(&archive_name);
-    let _guard = TempFileGuard(archive_path);
+    let _guard = TempFileGuard(archive_path.clone());
 
     let curl_status = Command::new("curl")
         .args(["-Lf", "-o", &archive_name, url])
@@ -36,6 +37,10 @@ pub fn download_and_extract(
 
     if !curl_status.success() {
         return Err(format!("Download libraries from {url:?} failed"));
+    }
+
+    if let Some(expected) = expected_sha256 {
+        crate::verify_sha256_file(&archive_path, expected, url)?;
     }
 
     let extract_status = Command::new("7z")

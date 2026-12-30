@@ -1,9 +1,12 @@
 use std::env;
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
 
 pub mod manifest;
 pub use manifest::{
@@ -29,6 +32,7 @@ fn download_and_extract(
     _out_dir: &Path,
     _unpack_dir: &Path,
     _compressed_type: CompressedType,
+    _expected_sha256: Option<&str>,
 ) -> Result<(), String> {
     Err(
         "No download backend enabled! Enable either 'native-download' or 'external-download', or set VC_LTL/YY_THUNKS."
@@ -511,6 +515,13 @@ pub fn install_to_dir(
 
     let manifest = Manifest::load_local_or_builtin();
     let (manifest_url, compressed_type) = resolve_download_spec(component, version, &manifest)?;
+    let expected_sha256 = if url_override.is_none() {
+        manifest
+            .version_entry(component, version)
+            .and_then(|e| e.sha256.as_deref())
+    } else {
+        None
+    };
     let url = url_override.unwrap_or(&manifest_url);
 
     let file_name = target_dir
@@ -520,7 +531,7 @@ pub fn install_to_dir(
     let tmp_dir = unique_temp_path(parent, file_name, "tmp");
     let _guard = TempDirGuard(tmp_dir.clone());
 
-    download_and_extract(url, parent, &tmp_dir, compressed_type)?;
+    download_and_extract(url, parent, &tmp_dir, compressed_type, expected_sha256)?;
 
     let mut backup_dir = None;
     if force && target_dir.exists() {
@@ -749,6 +760,73 @@ pub(crate) fn parse_tag_name_from_json(body: &str) -> Option<String> {
     val.get("tag_name")?.as_str().map(str::to_string)
 }
 
+/// Normalizes and validates a SHA-256 hex digest (strips an optional `sha256:` prefix).
+pub fn normalize_sha256(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed);
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "Invalid SHA-256 checksum {raw:?}: expected 64 hex characters"
+        ));
+    }
+    Ok(hex.to_ascii_lowercase())
+}
+
+fn digest_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Computes the lowercase hex SHA-256 digest of a byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest_to_hex(&digest)
+}
+
+/// Verifies that `bytes` match the expected SHA-256 checksum.
+pub fn verify_sha256_bytes(bytes: &[u8], expected: &str, source: &str) -> Result<(), String> {
+    let expected = normalize_sha256(expected)?;
+    let actual = sha256_hex(bytes);
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 mismatch for {source}: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies that the file at `path` matches the expected SHA-256 checksum using streaming reads.
+pub fn verify_sha256_file(path: &Path, expected: &str, source: &str) -> Result<(), String> {
+    let expected = normalize_sha256(expected)?;
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("Failed to open {path:?} for SHA-256 verification: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read {path:?} for SHA-256 verification: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = digest_to_hex(&hasher.finalize());
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 mismatch for {source}: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,5 +990,53 @@ mod tests {
             TargetArch::ARM64.cargo_target_rustflags_env(),
             "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS"
         );
+    }
+
+    #[test]
+    fn test_sha256_verification() {
+        let data = b"hello thunk";
+        let digest = sha256_hex(data);
+        assert_eq!(digest.len(), 64);
+        assert!(verify_sha256_bytes(data, &digest, "test://url").is_ok());
+        assert!(
+            verify_sha256_bytes(data, &format!("sha256:{}", digest.to_uppercase()), "test://url")
+                .is_ok()
+        );
+        assert!(verify_sha256_bytes(b"tampered", &digest, "test://url").is_err());
+        assert!(normalize_sha256("not-a-hash").is_err());
+        assert!(normalize_sha256(&"a".repeat(63)).is_err());
+    }
+
+    #[test]
+    fn test_verify_sha256_file() {
+        let tmp = unique_temp_path(Path::new("/tmp"), "thunk-sha256-test", "tmp");
+        let _guard = TempDirGuard(tmp.clone());
+        fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("archive.bin");
+        let content = b"archive bytes for hashing";
+        fs::write(&file, content).unwrap();
+        let digest = sha256_hex(content);
+        assert!(verify_sha256_file(&file, &digest, "test://archive").is_ok());
+        assert!(verify_sha256_file(&file, &"0".repeat(64), "test://archive").is_err());
+    }
+
+    #[test]
+    fn test_manifest_rejects_invalid_sha256() {
+        let bad_sha = r#"{
+            "schema_version": 1,
+            "vc_ltl": {
+                "latest": "5.3.1",
+                "versions": {
+                    "5.3.1": {
+                        "url": "https://example.com/a.7z",
+                        "format": "7z",
+                        "sha256": "deadbeef",
+                        "paths": {}
+                    }
+                }
+            },
+            "yy_thunks": { "latest": "1.1.9", "versions": {} }
+        }"#;
+        assert!(Manifest::parse(bad_sha).is_err());
     }
 }

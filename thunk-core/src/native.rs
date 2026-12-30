@@ -19,6 +19,7 @@ pub fn download_and_extract(
     _out_dir: &Path,
     unpack_dir: &Path,
     compressed_type: CompressedType,
+    expected_sha256: Option<&str>,
 ) -> Result<(), String> {
     let client = build_client()?;
     let bytes = client
@@ -29,6 +30,10 @@ pub fn download_and_extract(
         .map_err(|e| format!("Download libraries from {url:?} failed with HTTP error: {e}"))?
         .bytes()
         .map_err(|e| format!("Failed to read downloaded bytes: {e}"))?;
+
+    if let Some(expected) = expected_sha256 {
+        crate::verify_sha256_bytes(&bytes, expected, url)?;
+    }
 
     let reader = Cursor::new(bytes);
     match compressed_type {
