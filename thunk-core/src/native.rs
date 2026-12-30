@@ -41,6 +41,18 @@ pub fn download_and_extract(
     }
 }
 
+pub fn fetch_text(url: &str) -> Result<String, String> {
+    let client = build_client()?;
+    client
+        .get(url)
+        .send()
+        .map_err(|e| format!("Failed to fetch {url}: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("HTTP error fetching {url}: {e}"))?
+        .text()
+        .map_err(|e| format!("Failed to read response from {url}: {e}"))
+}
+
 pub fn fetch_latest_tag(api_url: &str) -> Result<String, String> {
     let client = build_client()?;
     let body = client

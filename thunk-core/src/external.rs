@@ -55,3 +55,14 @@ pub fn download_and_extract(
 
     Ok(())
 }
+
+pub fn fetch_text(url: &str) -> Result<String, String> {
+    let output = Command::new("curl")
+        .args(["-fsSL", url])
+        .output()
+        .map_err(|e| format!("curl is needed to fetch {url}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("Failed to fetch {url}"));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("Response from {url} is not UTF-8: {e}"))
+}

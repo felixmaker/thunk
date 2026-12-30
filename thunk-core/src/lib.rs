@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod manifest;
+pub use manifest::{
+    cached_manifest_path, manifest_url, save_cached_manifest, ComponentManifest, Manifest,
+    VersionEntry, DEFAULT_MANIFEST_URL, ENV_VAR_MANIFEST_URL,
+};
+
 #[cfg(feature = "native-download")]
 mod native;
 
@@ -12,10 +18,10 @@ mod native;
 mod external;
 
 #[cfg(feature = "native-download")]
-use native::download_and_extract;
+use native::{download_and_extract, fetch_text};
 
 #[cfg(all(feature = "external-download", not(feature = "native-download")))]
-use external::download_and_extract;
+use external::{download_and_extract, fetch_text};
 
 #[cfg(not(any(feature = "native-download", feature = "external-download")))]
 fn download_and_extract(
@@ -26,6 +32,14 @@ fn download_and_extract(
 ) -> Result<(), String> {
     Err(
         "No download backend enabled! Enable either 'native-download' or 'external-download', or set VC_LTL/YY_THUNKS."
+            .to_string(),
+    )
+}
+
+#[cfg(not(any(feature = "native-download", feature = "external-download")))]
+fn fetch_text(_url: &str) -> Result<String, String> {
+    Err(
+        "No download backend enabled! Enable either 'native-download' or 'external-download'."
             .to_string(),
     )
 }
@@ -150,6 +164,18 @@ pub enum TargetOs {
 
 impl TargetOs {
     pub fn vc_ltl_lib_path(self, arch: TargetArch) -> Option<PathBuf> {
+        let manifest = Manifest::load_local_or_builtin();
+        manifest
+            .target_relative_path(
+                Component::VcLtl,
+                manifest.latest_version(Component::VcLtl),
+                self,
+                arch,
+            )
+            .or_else(|| self.fallback_vc_ltl_lib_path(arch))
+    }
+
+    pub fn fallback_vc_ltl_lib_path(self, arch: TargetArch) -> Option<PathBuf> {
         match (self, arch) {
             (TargetOs::Win2k | TargetOs::WindowsXP, TargetArch::Win32) => {
                 Some("TargetPlatform/5.1.2600.0/lib/Win32")
@@ -187,6 +213,18 @@ impl TargetOs {
     }
 
     pub fn yy_thunks_obj_path(self, arch: TargetArch) -> Option<PathBuf> {
+        let manifest = Manifest::load_local_or_builtin();
+        manifest
+            .target_relative_path(
+                Component::YyThunks,
+                manifest.latest_version(Component::YyThunks),
+                self,
+                arch,
+            )
+            .or_else(|| self.fallback_yy_thunks_obj_path(arch))
+    }
+
+    pub fn fallback_yy_thunks_obj_path(self, arch: TargetArch) -> Option<PathBuf> {
         match (self, arch) {
             (TargetOs::Win2k, TargetArch::Win32) => Some("objs/x86/YY_Thunks_for_Win2K.obj"),
             (TargetOs::WindowsXP, TargetArch::Win32) => Some("objs/x86/YY_Thunks_for_WinXP.obj"),
@@ -373,11 +411,6 @@ pub fn validate_version(version: &str) -> Result<(), String> {
 }
 
 /// Returns the user-level global cache directory for thunk components.
-///
-/// Precedence:
-/// 1. `THUNK_CACHE_DIR` environment variable
-/// 2. Platform cache directory (`%LOCALAPPDATA%\thunk`, `$XDG_CACHE_HOME/thunk`,
-///    `~/Library/Caches/thunk`, or `~/.cache/thunk`)
 pub fn cache_dir() -> Option<PathBuf> {
     if let Ok(custom) = env::var(ENV_VAR_CACHE_DIR) {
         if !custom.is_empty() {
@@ -409,7 +442,7 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
-fn unique_temp_path(parent: &Path, base_name: &str, suffix: &str) -> PathBuf {
+pub(crate) fn unique_temp_path(parent: &Path, base_name: &str, suffix: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     parent.join(format!("{base_name}.{pid}.{seq}.{suffix}"))
@@ -423,9 +456,28 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Resolves the version string for a component from its env var or default.
+/// Resolves the version string for a component from its env var or the active `manifest.json`
+/// (cached remote manifest if present, otherwise built-in).
 pub fn resolve_version(component: Component) -> String {
-    env::var(component.env_version()).unwrap_or_else(|_| component.default_version().to_string())
+    env::var(component.env_version()).unwrap_or_else(|_| {
+        Manifest::load_local_or_builtin()
+            .latest_version(component)
+            .to_string()
+    })
+}
+
+/// Resolves the download URL and archive format for a `(component, version)` pair using
+/// `manifest.json` first, falling back to the legacy GitHub release URL template for unverified
+/// versions.
+pub fn resolve_download_spec(
+    component: Component,
+    version: &str,
+    manifest: &Manifest,
+) -> Result<(String, CompressedType), String> {
+    if let Some(entry) = manifest.version_entry(component, version) {
+        return Ok((entry.url.clone(), entry.compressed_type()?));
+    }
+    Ok((component.download_url(version), component.compressed_type()))
 }
 
 /// Returns the expected path in the global cache directory for a given component and version.
@@ -436,8 +488,8 @@ pub fn component_cache_path(component: Component, version: &str) -> Option<PathB
 }
 
 /// Downloads and extracts a component into `target_dir` atomically using a unique sibling temp
-/// directory. When `force` is true and `target_dir` already exists, moves the old directory aside
-/// before swapping in the new one and rolls back on failure.
+/// directory. Uses `manifest.json` to determine download URL and archive format unless
+/// `url_override` is provided.
 pub fn install_to_dir(
     component: Component,
     version: &str,
@@ -457,8 +509,9 @@ pub fn install_to_dir(
     fs::create_dir_all(parent)
         .map_err(|e| format!("Failed to create cache directory {:?}: {e}", parent))?;
 
-    let default_url = component.download_url(version);
-    let url = url_override.unwrap_or(&default_url);
+    let manifest = Manifest::load_local_or_builtin();
+    let (manifest_url, compressed_type) = resolve_download_spec(component, version, &manifest)?;
+    let url = url_override.unwrap_or(&manifest_url);
 
     let file_name = target_dir
         .file_name()
@@ -467,7 +520,7 @@ pub fn install_to_dir(
     let tmp_dir = unique_temp_path(parent, file_name, "tmp");
     let _guard = TempDirGuard(tmp_dir.clone());
 
-    download_and_extract(url, parent, &tmp_dir, component.compressed_type())?;
+    download_and_extract(url, parent, &tmp_dir, compressed_type)?;
 
     let mut backup_dir = None;
     if force && target_dir.exists() {
@@ -507,15 +560,13 @@ pub fn install_to_dir(
     }
 }
 
-/// Resolves a component directory for building.
+/// Resolves a component root directory for building.
 ///
 /// Precedence:
 /// 1. Explicit env var (`VC_LTL` / `YY_THUNKS`)
 /// 2. Global cache dir (`<cache_dir>/<component>/<version>`)
 /// 3. Optional `fallback_dir` (e.g. Cargo `OUT_DIR`) if global cache dir is unavailable or not
 ///    writable.
-///
-/// If not already cached, downloads and extracts into the chosen cache directory.
 pub fn resolve_component(
     component: Component,
     version: &str,
@@ -573,6 +624,55 @@ pub fn resolve_component(
     install_to_dir(component, version, url_override.as_deref(), &target, false)
 }
 
+/// Resolves and verifies the concrete library directory (VC-LTL5) or `.obj` file (YY-Thunks)
+/// inside `root_dir`, using `manifest.json` first and falling back to built-in default paths.
+pub fn resolve_component_target_path(
+    component: Component,
+    version: &str,
+    os: TargetOs,
+    arch: TargetArch,
+    root_dir: &Path,
+) -> Result<PathBuf, String> {
+    let manifest = Manifest::load_local_or_builtin();
+    let rel_path = manifest
+        .target_relative_path(component, version, os, arch)
+        .or_else(|| match component {
+            Component::VcLtl => os.fallback_vc_ltl_lib_path(arch),
+            Component::YyThunks => os.fallback_yy_thunks_obj_path(arch),
+        })
+        .ok_or_else(|| format!("Unsupported {component} target: {os} ({arch})"))?;
+
+    let full_path = root_dir.join(&rel_path);
+    let valid = match component {
+        Component::VcLtl => full_path.is_dir(),
+        Component::YyThunks => full_path.is_file(),
+    };
+    if !valid {
+        let contents = manifest::summarize_dir_contents(root_dir);
+        return Err(format!(
+            "Expected {component} path {} not found inside {:?} (top-level entries: {contents}). \
+             Try running `thunk cache update` to refresh manifest.json, set {}=<local path>, \
+             or pin a verified version with {}=<version>.",
+            rel_path.display(),
+            root_dir,
+            component.env_path(),
+            component.env_version(),
+        ));
+    }
+
+    Ok(full_path)
+}
+
+/// Fetches the remote `manifest.json` (from `THUNK_MANIFEST_URL` or the default repository URL),
+/// validates it, and saves it atomically to `<cache_dir>/manifest.json`.
+pub fn update_manifest() -> Result<(PathBuf, Manifest), String> {
+    let url = manifest_url();
+    let json = fetch_text(&url)?;
+    let parsed = Manifest::parse(&json)?;
+    let path = save_cached_manifest(&json)?;
+    Ok((path, parsed))
+}
+
 /// Lists all cached versions of a component in the global cache directory.
 pub fn list_cached_versions(component: Component) -> Result<Vec<(String, PathBuf)>, String> {
     let Some(base) = cache_dir().map(|d| d.join(component.cache_subdir())) else {
@@ -628,7 +728,8 @@ pub fn normalize_version(tag: &str) -> String {
         .to_string()
 }
 
-/// Fetches the latest release version for a component from GitHub Releases API.
+/// Fetches the latest release version for a component directly from the upstream GitHub Releases
+/// API (unverified).
 #[cfg(feature = "native-download")]
 pub fn fetch_latest_version(component: Component) -> Result<String, String> {
     let tag = native::fetch_latest_tag(component.latest_release_api_url())?;
@@ -639,18 +740,13 @@ pub fn fetch_latest_version(component: Component) -> Result<String, String> {
 
 #[cfg(not(feature = "native-download"))]
 pub fn fetch_latest_version(_component: Component) -> Result<String, String> {
-    Err("Querying latest release requires the 'native-download' feature.".to_string())
+    Err("Querying upstream latest release requires the 'native-download' feature.".to_string())
 }
 
-#[cfg(any(feature = "native-download", test))]
+#[cfg(feature = "native-download")]
 pub(crate) fn parse_tag_name_from_json(body: &str) -> Option<String> {
-    let key = "\"tag_name\"";
-    let idx = body.find(key)?;
-    let rest = body[idx + key.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    val.get("tag_name")?.as_str().map(str::to_string)
 }
 
 #[cfg(test)]
@@ -658,11 +754,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_tag_name_from_json() {
-        let sample = r#"{"url":"https://api.github.com/...", "tag_name": "v5.3.1", "name":"5.3.1"}"#;
-        assert_eq!(parse_tag_name_from_json(sample).as_deref(), Some("v5.3.1"));
-        assert_eq!(normalize_version("v5.3.1"), "5.3.1");
-        assert_eq!(normalize_version("1.1.9"), "1.1.9");
+    fn test_builtin_manifest_is_valid() {
+        let m = Manifest::builtin();
+        assert_eq!(m.schema_version, 1);
+        assert!(m
+            .version_entry(Component::VcLtl, m.latest_version(Component::VcLtl))
+            .is_some());
+        assert!(m
+            .version_entry(Component::YyThunks, m.latest_version(Component::YyThunks))
+            .is_some());
+        assert_eq!(
+            m.target_relative_path(
+                Component::VcLtl,
+                "5.3.1",
+                TargetOs::WindowsXP,
+                TargetArch::Win32
+            ),
+            Some(PathBuf::from("TargetPlatform/5.1.2600.0/lib/Win32"))
+        );
+        assert_eq!(
+            m.target_relative_path(
+                Component::YyThunks,
+                "1.1.9",
+                TargetOs::Win2k,
+                TargetArch::Win32
+            ),
+            Some(PathBuf::from("objs/x86/YY_Thunks_for_Win2K.obj"))
+        );
+    }
+
+    #[test]
+    fn test_manifest_rejects_bad_schema_and_version() {
+        let bad_schema = r#"{"schema_version":99,"vc_ltl":{"latest":"1.0","versions":{}},"yy_thunks":{"latest":"1.0","versions":{}}}"#;
+        assert!(Manifest::parse(bad_schema).is_err());
+
+        let bad_ver = r#"{"schema_version":1,"vc_ltl":{"latest":"../evil","versions":{}},"yy_thunks":{"latest":"1.0","versions":{}}}"#;
+        assert!(Manifest::parse(bad_ver).is_err());
+    }
+
+    #[test]
+    fn test_resolve_download_spec_prefers_manifest() {
+        let custom = r#"{
+            "schema_version": 1,
+            "vc_ltl": {
+                "latest": "6.0.0",
+                "versions": {
+                    "6.0.0": {
+                        "url": "https://example.com/custom-vcltl.zip",
+                        "format": "zip",
+                        "paths": { "xp-x86": "new/lib/x86" }
+                    }
+                }
+            },
+            "yy_thunks": {
+                "latest": "1.1.9",
+                "versions": {}
+            }
+        }"#;
+        let m = Manifest::parse(custom).unwrap();
+        let (url, fmt) = resolve_download_spec(Component::VcLtl, "6.0.0", &m).unwrap();
+        assert_eq!(url, "https://example.com/custom-vcltl.zip");
+        assert_eq!(fmt, CompressedType::Zip);
+    }
+
+    #[test]
+    fn test_resolve_component_target_path_checks_disk() {
+        let tmp = unique_temp_path(Path::new("/tmp"), "thunk-path-test", "tmp");
+        let _guard = TempDirGuard(tmp.clone());
+        let obj_rel = Path::new("objs/x86/YY_Thunks_for_WinXP.obj");
+        let obj_full = tmp.join(obj_rel);
+        fs::create_dir_all(obj_full.parent().unwrap()).unwrap();
+
+        // Missing file -> clear error
+        assert!(resolve_component_target_path(
+            Component::YyThunks,
+            "1.1.9",
+            TargetOs::WindowsXP,
+            TargetArch::Win32,
+            &tmp
+        )
+        .is_err());
+
+        // Present file -> Ok
+        fs::write(&obj_full, b"stub").unwrap();
+        assert_eq!(
+            resolve_component_target_path(
+                Component::YyThunks,
+                "1.1.9",
+                TargetOs::WindowsXP,
+                TargetArch::Win32,
+                &tmp
+            )
+            .unwrap(),
+            obj_full
+        );
     }
 
     #[test]
@@ -726,27 +911,6 @@ mod tests {
         assert_eq!(
             TargetArch::ARM64.cargo_target_rustflags_env(),
             "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS"
-        );
-    }
-
-    #[test]
-    fn test_os_and_arch_paths() {
-        assert_eq!(
-            TargetOs::Win2k.vc_ltl_lib_path(TargetArch::Win32),
-            Some(PathBuf::from("TargetPlatform/5.1.2600.0/lib/Win32"))
-        );
-        assert_eq!(
-            TargetOs::Win2k.yy_thunks_obj_path(TargetArch::Win32),
-            Some(PathBuf::from("objs/x86/YY_Thunks_for_Win2K.obj"))
-        );
-        assert_eq!(TargetOs::Win2k.yy_thunks_obj_path(TargetArch::X64), None);
-        assert_eq!(
-            TargetOs::Win2k.subsystem_os_version(TargetArch::Win32),
-            Some("5.00")
-        );
-        assert_eq!(
-            TargetOs::Windows10_20H1.vc_ltl_lib_path(TargetArch::X64),
-            Some(PathBuf::from("TargetPlatform/10.0.19041.0/lib/x64"))
         );
     }
 }

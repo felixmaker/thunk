@@ -3,7 +3,8 @@
 use std::{env, path::PathBuf, thread};
 
 use thunk_core::{
-    resolve_component, resolve_version, Component, TargetArch, TargetOs, ENV_VAR_CACHE_DIR,
+    resolve_component, resolve_component_target_path, resolve_version, Component, TargetArch,
+    TargetOs, ENV_VAR_CACHE_DIR, ENV_VAR_MANIFEST_URL,
 };
 
 fn selected_vc_ltl_os() -> Option<TargetOs> {
@@ -72,6 +73,7 @@ pub fn thunk() {
     };
 
     println!("cargo::rerun-if-env-changed={ENV_VAR_CACHE_DIR}");
+    println!("cargo::rerun-if-env-changed={ENV_VAR_MANIFEST_URL}");
 
     let mut yy_os_for_subsystem = selected_yy_thunks_os();
 
@@ -82,18 +84,20 @@ pub fn thunk() {
             println!("cargo::rerun-if-env-changed={}", component.env_url());
             println!("cargo::rerun-if-env-changed={}", component.env_version());
 
-            let Some(lib_rel) = vc_ltl_os.vc_ltl_lib_path(arch) else {
+            if vc_ltl_os.vc_ltl_lib_path(arch).is_none() {
                 println!(
                     "cargo::warning=VC-LTL5 Skipped: Unsupported target {}({})",
                     vc_ltl_os, arch
                 );
                 return;
-            };
+            }
 
             let version = resolve_version(component);
             let vc_ltl = resolve_component(component, &version, Some(&out_dir))
                 .unwrap_or_else(|e| panic!("{e}"));
-            let vc_ltl_path = vc_ltl.join(lib_rel);
+            let vc_ltl_path =
+                resolve_component_target_path(component, &version, vc_ltl_os, arch, &vc_ltl)
+                    .unwrap_or_else(|e| panic!("{e}"));
 
             println!("cargo::rustc-link-search={}", vc_ltl_path.to_string_lossy());
             println!("cargo::warning=VC-LTL5 Enabled: {}({})", vc_ltl_os, arch);
@@ -110,7 +114,7 @@ pub fn thunk() {
                 return;
             };
 
-            let Some(obj_rel) = yy_os.yy_thunks_obj_path(arch) else {
+            if yy_os.yy_thunks_obj_path(arch).is_none() {
                 if yy_os == TargetOs::Win2k && arch != TargetArch::Win32 {
                     println!(
                         "cargo::warning=YY-Thunks Skipped: Windows 2000 is only supported on x86!"
@@ -119,7 +123,7 @@ pub fn thunk() {
                     println!("cargo::warning=YY-Thunks Skipped: Nothing to do!!");
                 }
                 return;
-            };
+            }
 
             let component = Component::YyThunks;
             println!("cargo::rerun-if-env-changed={}", component.env_path());
@@ -129,7 +133,9 @@ pub fn thunk() {
             let version = resolve_version(component);
             let yy_thunks = resolve_component(component, &version, Some(&out_dir))
                 .unwrap_or_else(|e| panic!("{e}"));
-            let obj_path = yy_thunks.join(obj_rel);
+            let obj_path =
+                resolve_component_target_path(component, &version, yy_os, arch, &yy_thunks)
+                    .unwrap_or_else(|e| panic!("{e}"));
 
             println!("cargo::rustc-link-arg={}", obj_path.to_string_lossy());
             println!("cargo::warning=YY-Thunks Enabled: {}({})", yy_os, arch);

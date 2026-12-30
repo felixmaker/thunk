@@ -5,8 +5,9 @@ use std::thread;
 use anyhow::{anyhow, Result};
 use clap::{Args, Parser, Subcommand};
 use thunk_core::{
-    cache_dir, clean_cache, component_cache_path, fetch_latest_version, install_to_dir,
-    list_cached_versions, resolve_component, resolve_version, validate_version, Component,
+    cache_dir, cached_manifest_path, clean_cache, component_cache_path, fetch_latest_version,
+    install_to_dir, list_cached_versions, resolve_component, resolve_component_target_path,
+    resolve_version, update_manifest, validate_version, Component, Manifest,
 };
 
 mod sys;
@@ -29,7 +30,7 @@ pub enum Commands {
     Build(ThunkBuilder),
     /// Download VC-LTL5 and YY-Thunks into the global cache
     Install(InstallArgs),
-    /// Manage cached VC-LTL5 and YY-Thunks versions
+    /// Manage cached VC-LTL5, YY-Thunks versions, and manifest.json
     Cache(CacheArgs),
 }
 
@@ -54,12 +55,15 @@ pub struct ThunkBuilder {
 
 #[derive(Debug, Args)]
 pub struct InstallArgs {
-    /// VC-LTL5 version to install (e.g. 5.3.1 or "latest")
+    /// VC-LTL5 version to install (e.g. 5.3.1 or "latest" from manifest.json)
     #[arg(long, value_name = "VERSION")]
     vc_ltl: Option<String>,
-    /// YY-Thunks version to install (e.g. 1.1.9 or "latest")
+    /// YY-Thunks version to install (e.g. 1.1.9 or "latest" from manifest.json)
     #[arg(long, value_name = "VERSION")]
     yy_thunks: Option<String>,
+    /// Query upstream GitHub Releases API directly for "latest" instead of using manifest.json
+    #[arg(long)]
+    unverified: bool,
     /// Re-download and overwrite existing cached version
     #[arg(long)]
     force: bool,
@@ -77,6 +81,8 @@ pub enum CacheAction {
     List,
     /// Print the global cache directory path
     Path,
+    /// Fetch the latest verified manifest.json from remote
+    Update,
     /// Remove cached components
     Clean {
         /// Clean only VC-LTL5 cache
@@ -99,12 +105,23 @@ impl ThunkCli {
     }
 }
 
-fn resolve_install_version(component: Component, requested: &str) -> Result<String> {
+fn resolve_install_version(
+    component: Component,
+    requested: &str,
+    unverified: bool,
+    manifest: &Manifest,
+) -> Result<String> {
     let version = if requested.eq_ignore_ascii_case("latest") {
-        println!("Querying latest release for {component}...");
-        let version = fetch_latest_version(component).map_err(|e| anyhow!("{e}"))?;
-        println!("Latest {component} version: {version}");
-        version
+        if unverified {
+            println!("Querying upstream GitHub Releases API (unverified) for {component}...");
+            let version = fetch_latest_version(component).map_err(|e| anyhow!("{e}"))?;
+            println!("Upstream latest {component} version: {version}");
+            version
+        } else {
+            let version = manifest.latest_version(component).to_string();
+            println!("Latest verified {component} version from manifest.json: {version}");
+            version
+        }
     } else {
         thunk_core::normalize_version(requested)
     };
@@ -113,6 +130,7 @@ fn resolve_install_version(component: Component, requested: &str) -> Result<Stri
 }
 
 fn run_install(args: InstallArgs) -> Result<()> {
+    let manifest = Manifest::load_local_or_builtin();
     let install_both = args.vc_ltl.is_none() && args.yy_thunks.is_none();
     let targets = [
         (Component::VcLtl, args.vc_ltl),
@@ -124,7 +142,7 @@ fn run_install(args: InstallArgs) -> Result<()> {
             continue;
         }
         let requested = requested_opt.unwrap_or_else(|| resolve_version(component));
-        let version = resolve_install_version(component, &requested)?;
+        let version = resolve_install_version(component, &requested, args.unverified, &manifest)?;
         let target_dir = component_cache_path(component, &version)
             .ok_or_else(|| anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR."))?;
         let url_override = env::var(component.env_url()).ok().filter(|u| !u.is_empty());
@@ -156,17 +174,37 @@ fn run_cache(args: CacheArgs) -> Result<()> {
             println!("{}", dir.display());
             Ok(())
         }
+        CacheAction::Update => {
+            let (path, manifest) = update_manifest().map_err(|e| anyhow!("{e}"))?;
+            println!("Updated manifest.json -> {}", path.display());
+            println!(
+                "  VC-LTL5 latest verified: {}",
+                manifest.latest_version(Component::VcLtl)
+            );
+            println!(
+                "  YY-Thunks latest verified: {}",
+                manifest.latest_version(Component::YyThunks)
+            );
+            Ok(())
+        }
         CacheAction::List => {
             let dir = cache_dir().ok_or_else(|| {
                 anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR.")
             })?;
             println!("Cache directory: {}", dir.display());
+            let manifest = Manifest::load_local_or_builtin();
+            let manifest_source = cached_manifest_path()
+                .filter(|p| p.exists())
+                .map(|p| format!("{}", p.display()))
+                .unwrap_or_else(|| "built-in".to_string());
+            println!("Manifest: {manifest_source}");
             for component in [Component::VcLtl, Component::YyThunks] {
+                let latest = manifest.latest_version(component);
                 let versions = list_cached_versions(component).map_err(|e| anyhow!("{e}"))?;
                 if versions.is_empty() {
-                    println!("  {component}: (none)");
+                    println!("  {component} (latest verified: {latest}): (none)");
                 } else {
-                    println!("  {component}:");
+                    println!("  {component} (latest verified: {latest}):");
                     for (version, path) in versions {
                         println!("    - {version} ({})", path.display());
                     }
@@ -218,12 +256,12 @@ impl ThunkBuilder {
         };
 
         // Validate target compatibility before downloading any components.
-        let os_lib = os
-            .vc_ltl_lib_path(arch)
-            .ok_or_else(|| anyhow!("Unsupported VC-LTL5 target: {os} ({arch})"))?;
-        let os_obj = os
-            .yy_thunks_obj_path(arch)
-            .ok_or_else(|| anyhow!("Unsupported YY-Thunks target: {os} ({arch})"))?;
+        if os.vc_ltl_lib_path(arch).is_none() {
+            return Err(anyhow!("Unsupported VC-LTL5 target: {os} ({arch})"));
+        }
+        if os.yy_thunks_obj_path(arch).is_none() {
+            return Err(anyhow!("Unsupported YY-Thunks target: {os} ({arch})"));
+        }
         let os_version = os
             .subsystem_os_version(arch)
             .ok_or_else(|| anyhow!("Failed to get subsystem OS version for {os} ({arch})"))?;
@@ -237,11 +275,20 @@ impl ThunkBuilder {
             (h1.join().unwrap(), h2.join().unwrap())
         });
 
-        let mut vc_ltl = vc_ltl_res.map_err(|e| anyhow!("{e}"))?;
-        vc_ltl.push(os_lib);
+        let vc_ltl_root = vc_ltl_res.map_err(|e| anyhow!("{e}"))?;
+        let vc_ltl =
+            resolve_component_target_path(Component::VcLtl, &vc_ltl_version, os, arch, &vc_ltl_root)
+                .map_err(|e| anyhow!("{e}"))?;
 
-        let mut thunks = thunks_res.map_err(|e| anyhow!("{e}"))?;
-        thunks.push(os_obj);
+        let thunks_root = thunks_res.map_err(|e| anyhow!("{e}"))?;
+        let thunks = resolve_component_target_path(
+            Component::YyThunks,
+            &yy_thunks_version,
+            os,
+            arch,
+            &thunks_root,
+        )
+        .map_err(|e| anyhow!("{e}"))?;
 
         let is_lib = get_is_lib_from_args(self.cargo_args.as_slice()) || self.lib;
 
