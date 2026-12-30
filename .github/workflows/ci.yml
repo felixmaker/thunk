@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Check workspace (default features)
+        run: cargo check --workspace --all-targets
+      - name: Check thunk-rs (native-download)
+        run: cargo check -p thunk-rs --no-default-features --features "xp,native-download"
+      - name: Check thunk-rs (no download backend)
+        run: cargo check -p thunk-rs --no-default-features --features "xp"
+      - name: Check thunk-rs (win2k)
+        run: cargo check -p thunk-rs --no-default-features --features "win2k,external-download"
+      - name: Clippy workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy thunk-rs (native-download)
+        run: cargo clippy -p thunk-rs --no-default-features --features "xp,native-download" -- -D warnings
+      - name: Clippy thunk-rs (no download backend)
+        run: cargo clippy -p thunk-rs --no-default-features --features "xp" -- -D warnings

@@ -5,7 +5,4 @@ members = [
 	"sample",
 	"sample-tokio"
 ]
-exclude = [
-	"sample-tokio-extreme"
-]
 resolver = "2"

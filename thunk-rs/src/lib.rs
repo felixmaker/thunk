@@ -1,6 +1,10 @@
 #![doc = include_str!("../README.md")]
 
-use std::{env, path::PathBuf, thread};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    thread,
+};
 
 #[cfg(feature = "native-download")]
 mod native;
@@ -9,23 +13,21 @@ mod native;
 mod external;
 
 #[cfg(feature = "native-download")]
-use native::get_or_download;
+use native::download_and_extract;
 
 #[cfg(all(feature = "external-download", not(feature = "native-download")))]
-use external::get_or_download;
+use external::download_and_extract;
 
 #[cfg(not(any(feature = "native-download", feature = "external-download")))]
 #[allow(unreachable_code)]
-fn get_or_download(
-    _env_path: &str,
-    _env_url: &str,
-    _default_url: &str,
-    _out_dir: &std::path::Path,
-    _unpack_name: &str,
+fn download_and_extract(
+    _url: &str,
+    _out_dir: &Path,
+    _unpack_dir: &Path,
     _compressed_type: CompressedType,
-) -> PathBuf {
+) {
     panic!(
-        "No extraction feature enabled! Enable either 'native-download' or 'external-download'."
+        "No download backend enabled! Enable either 'native-download' or 'external-download', or set VC_LTL/YY_THUNKS."
     );
 }
 
@@ -70,11 +72,9 @@ pub fn thunk() {
 
     thread::scope(|s| {
         s.spawn(|| {
-            let vcltl_download_version = if let Ok(version) = env::var("VC_LTL_DOWNLOAD_VERSION") {
-                version
-            } else {
-                VC_LTL_DOWNLOAD_VERSION_DEFAULT.to_string()
-            };
+            println!("cargo::rerun-if-env-changed=VC_LTL_DOWNLOAD_VERSION");
+            let vcltl_download_version = env::var("VC_LTL_DOWNLOAD_VERSION")
+                .unwrap_or_else(|_| VC_LTL_DOWNLOAD_VERSION_DEFAULT.to_string());
 
             let vc_ltl = get_or_download(
                 "VC_LTL",
@@ -108,8 +108,15 @@ pub fn thunk() {
 
             // Enable YY-Thunks
             let yy_thunks_arch = if target_arch == "x86" { "x86" } else { "x64" };
-            let yy_thunks_platform = if cfg!(feature = "win2k") && target_arch == "x86" {
-                "Win2K"
+            let yy_thunks_platform = if cfg!(feature = "win2k") {
+                if target_arch == "x86" {
+                    "Win2K"
+                } else {
+                    println!(
+                        "cargo::warning=YY-Thunks Skipped: Windows 2000 is only supported on x86!"
+                    );
+                    return;
+                }
             } else if cfg!(feature = "xp") {
                 "WinXP"
             } else if cfg!(feature = "vista") {
@@ -127,12 +134,9 @@ pub fn thunk() {
                 return;
             };
 
-            let yy_thunks_download_version =
-                if let Ok(version) = env::var("YY_THUNKS_DOWNLOAD_VERSION") {
-                    version
-                } else {
-                    YY_THUNKS_DOWNLOAD_VERSION_DEFAULT.to_string()
-                };
+            println!("cargo::rerun-if-env-changed=YY_THUNKS_DOWNLOAD_VERSION");
+            let yy_thunks_download_version = env::var("YY_THUNKS_DOWNLOAD_VERSION")
+                .unwrap_or_else(|_| YY_THUNKS_DOWNLOAD_VERSION_DEFAULT.to_string());
             let yy_thunks = get_or_download(
                 "YY_THUNKS",
                 "YY_THUNKS_URL",
@@ -162,7 +166,9 @@ pub fn thunk() {
             }
 
             // Set subsystem to windows
-            let os_version = if cfg!(feature = "xp") {
+            let os_version = if cfg!(feature = "win2k") && target_arch == "x86" {
+                ",5.00"
+            } else if cfg!(feature = "xp") {
                 if target_arch == "x86" {
                     ",5.01"
                 } else {
@@ -181,6 +187,56 @@ pub fn thunk() {
             }
         });
     });
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn get_or_download(
+    env_path: &str,
+    env_url: &str,
+    default_url: &str,
+    out_dir: &Path,
+    unpack_name: &str,
+    compressed_type: CompressedType,
+) -> PathBuf {
+    println!("cargo::rerun-if-env-changed={}", env_path);
+    println!("cargo::rerun-if-env-changed={}", env_url);
+
+    if let Ok(path) = env::var(env_path) {
+        return PathBuf::from(path);
+    }
+
+    let unpack_dir = out_dir.join(unpack_name);
+
+    // Skip download if unpack dir exists.
+    if unpack_dir.exists() {
+        return unpack_dir;
+    }
+
+    let url = env::var(env_url).unwrap_or_else(|_| default_url.to_string());
+
+    let tmp_dir = out_dir.join(format!("{}.tmp", unpack_name));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let _guard = TempDirGuard(tmp_dir.clone());
+
+    download_and_extract(&url, out_dir, &tmp_dir, compressed_type);
+
+    fs::rename(&tmp_dir, &unpack_dir).unwrap_or_else(|err| {
+        if !unpack_dir.exists() {
+            panic!(
+                "Failed to move extracted archive from {:?} to {:?}: {}",
+                tmp_dir, unpack_dir, err
+            );
+        }
+    });
+
+    unpack_dir
 }
 
 pub(crate) enum CompressedType {
