@@ -583,6 +583,17 @@ pub fn resolve_component(
     version: &str,
     fallback_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    resolve_component_with_options(component, version, fallback_dir, false)
+}
+
+/// Resolves a component root directory with optional offline mode (when `offline` is true, no
+/// network download is attempted).
+pub fn resolve_component_with_options(
+    component: Component,
+    version: &str,
+    fallback_dir: Option<&Path>,
+    offline: bool,
+) -> Result<PathBuf, String> {
     if let Ok(path) = env::var(component.env_path()) {
         if !path.is_empty() {
             return Ok(PathBuf::from(path));
@@ -606,6 +617,14 @@ pub fn resolve_component(
         if fallback_path.exists() {
             return Ok(fallback_path);
         }
+    }
+
+    if offline {
+        return Err(format!(
+            "{component} {version} is not cached locally and --offline was specified. \
+             Run `thunk install` while online or set {}=<local path>.",
+            component.env_path()
+        ));
     }
 
     // 3. Download into global cache if writable, otherwise fall back to fallback_dir

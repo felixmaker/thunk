@@ -9,6 +9,7 @@ keywords = ["build-dependencies"]
 readme = "README.md"
 repository = "https://github.com/felixmaker/thunk"
 documentation = "https://docs.rs/thunk-rs"
+default-run = "thunk"
 
 [[bin]]
 path = "src/main.rs"

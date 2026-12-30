@@ -65,6 +65,17 @@ where
     false
 }
 
+pub fn get_has_target_dir_from_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| {
+        let s = arg.as_ref();
+        s == "--target-dir" || s.starts_with("--target-dir=")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +107,12 @@ mod tests {
 
         let args = vec![""];
         assert!(!get_is_lib_from_args(&args));
+    }
+
+    #[test]
+    fn test_get_has_target_dir_from_args() {
+        assert!(get_has_target_dir_from_args(["--target-dir", "out"]));
+        assert!(get_has_target_dir_from_args(["--target-dir=out"]));
+        assert!(!get_has_target_dir_from_args(["--release"]));
     }
 }

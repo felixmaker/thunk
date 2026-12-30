@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
@@ -8,12 +8,23 @@ use anyhow::{anyhow, Result};
 use clap::{Args, Parser, Subcommand};
 use thunk_core::{
     cache_dir, cached_manifest_path, clean_cache, component_cache_path, fetch_latest_version,
-    install_to_dir, list_cached_versions, resolve_component, resolve_component_target_path,
-    resolve_version, update_manifest, validate_version, Component, Manifest,
+    install_to_dir, list_cached_versions, resolve_component_target_path,
+    resolve_component_with_options, resolve_version, update_manifest, validate_version, Component,
+    Manifest, ENV_VAR_CACHE_DIR,
 };
 
 mod sys;
 use sys::*;
+
+const EXAMPLES_HELP: &str = "\
+Examples:
+  thunk --os xp --arch x86 --release
+  cargo thunk --os xp --arch x86 --release
+  cargo thunk --os win7 --subsystem windows --release
+  cargo thunk --os win10 --lib -- --features foo
+  cargo thunk install --update
+  cargo thunk install --vc-ltl
+  cargo thunk cache update";
 
 /// Normalizes CLI arguments so the binary works both as `thunk ...` and as a Cargo subcommand
 /// (`cargo thunk ...`, which invokes `cargo-thunk thunk ...`).
@@ -38,8 +49,16 @@ pub fn normalize_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString>
 
 /// Use Thunk to build your Rust program that runs on old Windows platforms.
 #[derive(Debug, Parser)]
-#[command(args_conflicts_with_subcommands = true)]
+#[command(
+    version,
+    args_conflicts_with_subcommands = true,
+    after_help = EXAMPLES_HELP
+)]
 pub struct ThunkCli {
+    /// Override global cache directory (same as THUNK_CACHE_DIR)
+    #[arg(long, global = true, value_name = "PATH")]
+    cache_dir: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 
@@ -59,31 +78,68 @@ pub enum Commands {
 
 #[derive(Debug, Args)]
 pub struct ThunkBuilder {
-    /// Operating system: win2k, xp, vista, win7, win8, win10, 20h1 (default: win7)
+    /// Target OS: win2k, xp, vista, win7, win8, win10, 20h1 [default: xp]
     #[arg(short, long, value_name = "OS")]
     os: Option<OS>,
-    /// Operating system arch: x86, x64, arm64 (default: current os arch)
-    #[arg(short, long)]
+    /// Target arch: x86, x64, arm64 [default: current host arch]
+    #[arg(short, long, value_name = "ARCH")]
     arch: Option<Arch>,
-    /// To build a shared library
+    /// Build artifacts in release mode (forwarded to `cargo build --release`)
+    #[arg(short, long)]
+    release: bool,
+    /// Build a shared library (ignores --subsystem)
     #[arg(long)]
     lib: bool,
-    /// Link arg: console, windows (default: console)
-    #[arg(short, long)]
+    /// Linker subsystem: console, windows [default: console]
+    #[arg(short, long, value_name = "SUBSYSTEM")]
     subsystem: Option<Subsystem>,
-    /// Args pass to cargo: cargo build <CARGO_ARGS>
+    /// Enable VC-LTL5 only (skip YY-Thunks)
+    #[arg(long)]
+    vc_ltl_only: bool,
+    /// Override VC-LTL5 version (same as VC_LTL_DOWNLOAD_VERSION)
+    #[arg(long, value_name = "VERSION")]
+    vc_ltl_version: Option<String>,
+    /// Override YY-Thunks version (same as YY_THUNKS_DOWNLOAD_VERSION)
+    #[arg(long, value_name = "VERSION")]
+    yy_thunks_version: Option<String>,
+    /// Override Cargo target directory [default: ./target/win<os>_build]
+    #[arg(long, value_name = "PATH")]
+    target_dir: Option<PathBuf>,
+    /// Do not download missing components; require local cache or env vars
+    #[arg(long)]
+    offline: bool,
+    /// Print resolved paths, flags, and cargo command without building
+    #[arg(long)]
+    dry_run: bool,
+    /// Suppress thunk informational output (still prints errors and cargo output)
+    #[arg(short, long)]
+    quiet: bool,
+    /// Extra arguments passed to `cargo build`
     #[arg(last = true, value_name = "CARGO_ARGS")]
     cargo_args: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct InstallArgs {
-    /// VC-LTL5 version to install (e.g. 5.3.1 or "latest" from manifest.json)
-    #[arg(long, value_name = "VERSION")]
+    /// VC-LTL5 version to install [default when flag is present: latest from manifest.json]
+    #[arg(
+        long,
+        value_name = "VERSION",
+        num_args = 0..=1,
+        default_missing_value = "latest"
+    )]
     vc_ltl: Option<String>,
-    /// YY-Thunks version to install (e.g. 1.1.9 or "latest" from manifest.json)
-    #[arg(long, value_name = "VERSION")]
+    /// YY-Thunks version to install [default when flag is present: latest from manifest.json]
+    #[arg(
+        long,
+        value_name = "VERSION",
+        num_args = 0..=1,
+        default_missing_value = "latest"
+    )]
     yy_thunks: Option<String>,
+    /// Fetch the latest verified manifest.json from remote before installing
+    #[arg(long)]
+    update: bool,
     /// Query upstream GitHub Releases API directly for "latest" instead of using manifest.json
     #[arg(long)]
     unverified: bool,
@@ -119,6 +175,11 @@ pub enum CacheAction {
 
 impl ThunkCli {
     pub fn run(self) -> Result<()> {
+        if let Some(dir) = self.cache_dir {
+            // Safe here because run() executes before any worker threads are spawned.
+            env::set_var(ENV_VAR_CACHE_DIR, dir);
+        }
+
         match self.command {
             Some(Commands::Build(builder)) => builder.build()?.run(),
             Some(Commands::Install(args)) => run_install(args),
@@ -153,6 +214,19 @@ fn resolve_install_version(
 }
 
 fn run_install(args: InstallArgs) -> Result<()> {
+    if args.update {
+        let (path, manifest) = update_manifest().map_err(|e| anyhow!("{e}"))?;
+        println!("Updated manifest.json -> {}", path.display());
+        println!(
+            "  VC-LTL5 latest verified: {}",
+            manifest.latest_version(Component::VcLtl)
+        );
+        println!(
+            "  YY-Thunks latest verified: {}",
+            manifest.latest_version(Component::YyThunks)
+        );
+    }
+
     let manifest = Manifest::load_local_or_builtin();
     let install_both = args.vc_ltl.is_none() && args.yy_thunks.is_none();
     let targets = [
@@ -264,7 +338,7 @@ fn run_cache(args: CacheArgs) -> Result<()> {
 
 impl ThunkBuilder {
     pub fn build(mut self) -> Result<Thunk> {
-        let os = self.os.unwrap_or(OS::Windows7);
+        let os = self.os.unwrap_or(OS::WindowsXP);
 
         let arch = if let Ok(arch_from_args) = get_arch_from_args(self.cargo_args.as_slice()) {
             arch_from_args
@@ -282,20 +356,45 @@ impl ThunkBuilder {
         if os.vc_ltl_lib_path(arch).is_none() {
             return Err(anyhow!("Unsupported VC-LTL5 target: {os} ({arch})"));
         }
-        if os.yy_thunks_obj_path(arch).is_none() {
+        if !self.vc_ltl_only && os.yy_thunks_obj_path(arch).is_none() {
             return Err(anyhow!("Unsupported YY-Thunks target: {os} ({arch})"));
         }
         let os_version = os
             .subsystem_os_version(arch)
             .ok_or_else(|| anyhow!("Failed to get subsystem OS version for {os} ({arch})"))?;
 
-        let vc_ltl_version = resolve_version(Component::VcLtl);
-        let yy_thunks_version = resolve_version(Component::YyThunks);
+        let vc_ltl_version = self
+            .vc_ltl_version
+            .unwrap_or_else(|| resolve_version(Component::VcLtl));
+        let yy_thunks_version = self
+            .yy_thunks_version
+            .unwrap_or_else(|| resolve_version(Component::YyThunks));
+        validate_version(&vc_ltl_version).map_err(|e| anyhow!("{e}"))?;
+        if !self.vc_ltl_only {
+            validate_version(&yy_thunks_version).map_err(|e| anyhow!("{e}"))?;
+        }
 
+        let offline = self.offline;
+        let vc_ltl_only = self.vc_ltl_only;
         let (vc_ltl_res, thunks_res) = thread::scope(|s| {
-            let h1 = s.spawn(|| resolve_component(Component::VcLtl, &vc_ltl_version, None));
-            let h2 = s.spawn(|| resolve_component(Component::YyThunks, &yy_thunks_version, None));
-            (h1.join().unwrap(), h2.join().unwrap())
+            let h1 = s.spawn(|| {
+                resolve_component_with_options(Component::VcLtl, &vc_ltl_version, None, offline)
+            });
+            let h2 = if vc_ltl_only {
+                None
+            } else {
+                Some(s.spawn(|| {
+                    resolve_component_with_options(
+                        Component::YyThunks,
+                        &yy_thunks_version,
+                        None,
+                        offline,
+                    )
+                }))
+            };
+            let r1 = h1.join().unwrap();
+            let r2 = h2.map(|h| h.join().unwrap());
+            (r1, r2)
         });
 
         let vc_ltl_root = vc_ltl_res.map_err(|e| anyhow!("{e}"))?;
@@ -303,17 +402,26 @@ impl ThunkBuilder {
             resolve_component_target_path(Component::VcLtl, &vc_ltl_version, os, arch, &vc_ltl_root)
                 .map_err(|e| anyhow!("{e}"))?;
 
-        let thunks_root = thunks_res.map_err(|e| anyhow!("{e}"))?;
-        let thunks = resolve_component_target_path(
-            Component::YyThunks,
-            &yy_thunks_version,
-            os,
-            arch,
-            &thunks_root,
-        )
-        .map_err(|e| anyhow!("{e}"))?;
+        let thunks = if let Some(res) = thunks_res {
+            let thunks_root = res.map_err(|e| anyhow!("{e}"))?;
+            Some(
+                resolve_component_target_path(
+                    Component::YyThunks,
+                    &yy_thunks_version,
+                    os,
+                    arch,
+                    &thunks_root,
+                )
+                .map_err(|e| anyhow!("{e}"))?,
+            )
+        } else {
+            None
+        };
 
         let is_lib = get_is_lib_from_args(self.cargo_args.as_slice()) || self.lib;
+        if is_lib && self.subsystem.is_some() && !self.quiet {
+            eprintln!("Warning: --subsystem is ignored when building a library (--lib).");
+        }
 
         let subsystem = if is_lib {
             None
@@ -330,15 +438,31 @@ impl ThunkBuilder {
             }
         }
 
-        rust_flags.push(format!("-Clink-args={}", thunks.to_string_lossy()));
+        if let Some(ref obj_path) = thunks {
+            rust_flags.push(format!("-Clink-args={}", obj_path.to_string_lossy()));
+        }
 
-        let target_dir = format!("./target/win{}_build", os.to_string().to_ascii_lowercase());
+        let mut cargo_args = vec!["build".to_owned()];
 
-        let mut cargo_args = vec![
-            "build".to_owned(),
-            "--target-dir".to_owned(),
-            target_dir.clone(),
-        ];
+        if self.release && !self.cargo_args.iter().any(|a| a == "--release" || a == "-r") {
+            cargo_args.push("--release".to_owned());
+        }
+
+        let has_user_target_dir = get_has_target_dir_from_args(self.cargo_args.as_slice());
+        let effective_target_dir = if let Some(dir) = self.target_dir {
+            let s = dir.to_string_lossy().into_owned();
+            if !has_user_target_dir {
+                cargo_args.extend(["--target-dir".to_owned(), s.clone()]);
+            }
+            Some(s)
+        } else if has_user_target_dir {
+            None
+        } else {
+            let default_dir = format!("./target/win{}_build", os.to_string().to_ascii_lowercase());
+            cargo_args.extend(["--target-dir".to_owned(), default_dir.clone()]);
+            Some(default_dir)
+        };
+
         cargo_args.extend(self.cargo_args);
 
         Ok(Thunk {
@@ -346,7 +470,11 @@ impl ThunkBuilder {
             cargo_args,
             os,
             arch,
-            target_dir,
+            target_dir: effective_target_dir,
+            vc_ltl_path: vc_ltl,
+            yy_thunks_path: thunks,
+            dry_run: self.dry_run,
+            quiet: self.quiet,
         })
     }
 }
@@ -357,7 +485,11 @@ pub struct Thunk {
     cargo_args: Vec<String>,
     os: OS,
     arch: Arch,
-    target_dir: String,
+    target_dir: Option<String>,
+    vc_ltl_path: PathBuf,
+    yy_thunks_path: Option<PathBuf>,
+    dry_run: bool,
+    quiet: bool,
 }
 
 impl Thunk {
@@ -382,13 +514,35 @@ impl Thunk {
         let encoded_flags = flags.join("\x1f");
         let cargo_args = self.cargo_args;
 
-        println!(
-            "Start to build for Windows {}({}) using VC-LTL and YY-Thunks: ",
-            self.os, self.arch,
-        );
-        println!(" * CARGO_ENCODED_RUSTFLAGS = {}", flags.join(" "));
-        println!(" * Command = cargo {}", cargo_args.join(" "));
-        println!("Cargo Output:");
+        if !self.quiet || self.dry_run {
+            println!(
+                "Start to build for Windows {}({}) using VC-LTL{} : ",
+                self.os,
+                self.arch,
+                if self.yy_thunks_path.is_some() {
+                    " and YY-Thunks"
+                } else {
+                    " only"
+                }
+            );
+            println!(" * VC-LTL5 = {}", self.vc_ltl_path.display());
+            if let Some(ref obj) = self.yy_thunks_path {
+                println!(" * YY-Thunks = {}", obj.display());
+            } else {
+                println!(" * YY-Thunks = (skipped)");
+            }
+            println!(" * CARGO_ENCODED_RUSTFLAGS = {}", flags.join(" "));
+            println!(" * Command = cargo {}", cargo_args.join(" "));
+        }
+
+        if self.dry_run {
+            println!("Dry run: cargo build was not executed.");
+            return Ok(());
+        }
+
+        if !self.quiet {
+            println!("Cargo Output:");
+        }
 
         let status = Command::new("cargo")
             .env("CARGO_ENCODED_RUSTFLAGS", encoded_flags)
@@ -399,10 +553,11 @@ impl Thunk {
             return Err(anyhow!("cargo build failed with status: {status}"));
         }
 
-        println!(
-            "You can find the builds in target directory: {}",
-            self.target_dir
-        );
+        if !self.quiet {
+            if let Some(target_dir) = self.target_dir {
+                println!("You can find the builds in target directory: {target_dir}");
+            }
+        }
         Ok(())
     }
 }
@@ -438,5 +593,30 @@ mod tests {
             normalize_args(os_args(&["thunk", "--os", "xp"])),
             os_args(&["thunk", "--os", "xp"])
         );
+    }
+
+    #[test]
+    fn test_cli_parses_release_and_install_optional_values() {
+        let cli = ThunkCli::parse_from(["thunk", "--os", "xp", "--arch", "x86", "--release"]);
+        assert!(cli.command.is_none());
+        assert!(cli.build_args.release);
+
+        let cli = ThunkCli::parse_from(["thunk", "install", "--vc-ltl", "--update"]);
+        match cli.command {
+            Some(Commands::Install(args)) => {
+                assert_eq!(args.vc_ltl.as_deref(), Some("latest"));
+                assert!(args.yy_thunks.is_none());
+                assert!(args.update);
+            }
+            _ => panic!("Expected Install command"),
+        }
+
+        let cli = ThunkCli::parse_from(["thunk", "install", "--vc-ltl", "5.3.1"]);
+        match cli.command {
+            Some(Commands::Install(args)) => {
+                assert_eq!(args.vc_ltl.as_deref(), Some("5.3.1"));
+            }
+            _ => panic!("Expected Install command"),
+        }
     }
 }
