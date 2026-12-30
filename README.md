@@ -168,6 +168,15 @@ This project builds directly on the following upstream projects and crates:
 - [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) — API thunking object files enabling modern binaries to run on older Windows versions.
 - Core Rust dependencies: [clap](https://github.com/clap-rs/clap), [anyhow](https://github.com/dtolnay/anyhow), [serde](https://github.com/serde-rs/serde), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), and (for `native-download`) [reqwest](https://github.com/seanmonstar/reqwest), [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2), and [zip](https://github.com/zip-rs/zip2).
 
+## Contributors
+
+Thanks to everyone who has contributed to `thunk`:
+
+- [@In-line](https://github.com/In-line) — feature-gated download backends, updated dependencies, and clippy fixes (#33).
+- [@stevefan1999-personal](https://github.com/stevefan1999-personal) — pure-Rust download/extraction groundwork (#17).
+
+See the full [contributors graph](https://github.com/felixmaker/thunk/graphs/contributors) on GitHub.
+
 ## License
 
 Dual-licensed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) or [MIT](https://opensource.org/licenses/MIT).

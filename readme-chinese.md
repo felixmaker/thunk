@@ -168,6 +168,15 @@ thunk-rs = { version = "0.3", default-features = false, features = ["xp"] }
 - [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) — 用于补齐旧版 Windows 缺失 API 的链接对象文件。
 - 核心 Rust 依赖：[clap](https://github.com/clap-rs/clap)、[anyhow](https://github.com/dtolnay/anyhow)、[serde](https://github.com/serde-rs/serde)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)，以及 `native-download` 使用的 [reqwest](https://github.com/seanmonstar/reqwest)、[sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2) 和 [zip](https://github.com/zip-rs/zip2)。
 
+## 贡献者
+
+感谢所有为 `thunk` 做出贡献的开发者：
+
+- [@In-line](https://github.com/In-line) — 下载后端 feature gate、依赖更新与 clippy 修复（#33）。
+- [@stevefan1999-personal](https://github.com/stevefan1999-personal) — 纯 Rust 下载与解压实现基础（#17）。
+
+完整列表见 GitHub [Contributors](https://github.com/felixmaker/thunk/graphs/contributors)。
+
 ## 许可证
 
 遵循 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) 或 [MIT](https://opensource.org/licenses/MIT) 双重许可。
