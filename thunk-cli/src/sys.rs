@@ -117,7 +117,7 @@ pub fn get_vc_ltl_os_lib_path(os: OS, arch: Arch) -> Option<PathBuf> {
         (OS::Windows10, Arch::ARM64) => Some("TargetPlatform/10.0.10240.0/lib/ARM64"),
 
         (OS::Windows10_20H1, Arch::Win32) => Some("TargetPlatform/10.0.19041.0/lib/Win32"),
-        (OS::Windows10_20H1, Arch::X64) => Some("TargetPlatform/10.0.19041.0/lib/X64"),
+        (OS::Windows10_20H1, Arch::X64) => Some("TargetPlatform/10.0.19041.0/lib/x64"),
         (OS::Windows10_20H1, Arch::ARM64) => Some("TargetPlatform/10.0.19041.0/lib/ARM64"),
         _ => None,
     }

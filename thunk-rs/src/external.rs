@@ -1,58 +1,55 @@
-use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::CompressedType;
 
-pub fn get_or_download(
-    env_path: &str,
-    env_url: &str,
-    default_url: &str,
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn download_and_extract(
+    url: &str,
     out_dir: &Path,
-    unpack_name: &str,
+    unpack_dir: &Path,
     _compressed_type: CompressedType, // 7z auto-detects format
-) -> PathBuf {
-    if let Ok(env_path) = env::var(env_path) {
-        return PathBuf::from(env_path);
-    }
-
-    let unpack_dir = out_dir.join(unpack_name);
-
-    // Skip download if unpack dir exists.
-    if unpack_dir.exists() {
-        return unpack_dir;
-    }
-
-    let url = if let Ok(env_url) = env::var(env_url) {
-        PathBuf::from(env_url)
-    } else {
-        PathBuf::from(default_url)
-    };
+) {
+    let archive_name = format!(
+        "{}.archive",
+        unpack_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("Invalid unpack directory name")
+    );
+    let archive_path = out_dir.join(&archive_name);
+    let _guard = TempFileGuard(archive_path.clone());
 
     let curl_status = Command::new("curl")
-        .args(["-LOkf", url.to_str().unwrap()])
+        .args(["-Lkf", "-o", &archive_name, url])
         .current_dir(out_dir)
         .status()
         .expect("Curl is needed to download binaries!");
 
     if !curl_status.success() {
-        panic!("Download libraries from {:?} failed", url)
+        panic!("Download libraries from {:?} failed", url);
     }
 
     let extract_status = Command::new("7z")
         .args([
             "x",
             "-aoa",
-            url.file_name().unwrap().to_str().unwrap(),
-            &format!("-o{}", unpack_name),
+            &archive_name,
+            &format!("-o{}", unpack_dir.to_string_lossy()),
         ])
         .current_dir(out_dir)
         .status()
         .expect("7z is needed to unpack libraries!");
 
     if !extract_status.success() {
-        panic!("Unpack failed!")
+        panic!("Unpack failed!");
     }
-
-    unpack_dir
 }
