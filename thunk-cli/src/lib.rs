@@ -1,11 +1,12 @@
 use std::env;
 use std::process::Command;
+use std::thread;
 
 use anyhow::{anyhow, Result};
 use clap::{Args, Parser, Subcommand};
 use thunk_core::{
     cache_dir, clean_cache, component_cache_path, fetch_latest_version, install_to_dir,
-    list_cached_versions, resolve_component, resolve_version, Component,
+    list_cached_versions, resolve_component, resolve_version, validate_version, Component,
 };
 
 mod sys;
@@ -99,52 +100,39 @@ impl ThunkCli {
 }
 
 fn resolve_install_version(component: Component, requested: &str) -> Result<String> {
-    if requested.eq_ignore_ascii_case("latest") {
+    let version = if requested.eq_ignore_ascii_case("latest") {
         println!("Querying latest release for {component}...");
         let version = fetch_latest_version(component).map_err(|e| anyhow!("{e}"))?;
         println!("Latest {component} version: {version}");
-        Ok(version)
+        version
     } else {
-        Ok(thunk_core::normalize_version(requested))
-    }
+        thunk_core::normalize_version(requested)
+    };
+    validate_version(&version).map_err(|e| anyhow!("{e}"))?;
+    Ok(version)
 }
 
 fn run_install(args: InstallArgs) -> Result<()> {
     let install_both = args.vc_ltl.is_none() && args.yy_thunks.is_none();
+    let targets = [
+        (Component::VcLtl, args.vc_ltl),
+        (Component::YyThunks, args.yy_thunks),
+    ];
 
-    if install_both || args.vc_ltl.is_some() {
-        let component = Component::VcLtl;
-        let requested = args
-            .vc_ltl
-            .unwrap_or_else(|| resolve_version(component));
+    for (component, requested_opt) in targets {
+        if !install_both && requested_opt.is_none() {
+            continue;
+        }
+        let requested = requested_opt.unwrap_or_else(|| resolve_version(component));
         let version = resolve_install_version(component, &requested)?;
         let target_dir = component_cache_path(component, &version)
             .ok_or_else(|| anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR."))?;
         let url_override = env::var(component.env_url()).ok().filter(|u| !u.is_empty());
 
-        println!("Installing {component} {version} -> {}", target_dir.display());
-        install_to_dir(
-            component,
-            &version,
-            url_override.as_deref(),
-            &target_dir,
-            args.force,
-        )
-        .map_err(|e| anyhow!("{e}"))?;
-        println!("Installed {component} {version}");
-    }
-
-    if install_both || args.yy_thunks.is_some() {
-        let component = Component::YyThunks;
-        let requested = args
-            .yy_thunks
-            .unwrap_or_else(|| resolve_version(component));
-        let version = resolve_install_version(component, &requested)?;
-        let target_dir = component_cache_path(component, &version)
-            .ok_or_else(|| anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR."))?;
-        let url_override = env::var(component.env_url()).ok().filter(|u| !u.is_empty());
-
-        println!("Installing {component} {version} -> {}", target_dir.display());
+        println!(
+            "Installing {component} {version} -> {}",
+            target_dir.display()
+        );
         install_to_dir(
             component,
             &version,
@@ -162,14 +150,16 @@ fn run_install(args: InstallArgs) -> Result<()> {
 fn run_cache(args: CacheArgs) -> Result<()> {
     match args.action.unwrap_or(CacheAction::List) {
         CacheAction::Path => {
-            let dir = cache_dir()
-                .ok_or_else(|| anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR."))?;
+            let dir = cache_dir().ok_or_else(|| {
+                anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR.")
+            })?;
             println!("{}", dir.display());
             Ok(())
         }
         CacheAction::List => {
-            let dir = cache_dir()
-                .ok_or_else(|| anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR."))?;
+            let dir = cache_dir().ok_or_else(|| {
+                anyhow!("Could not determine cache directory. Set THUNK_CACHE_DIR.")
+            })?;
             println!("Cache directory: {}", dir.display());
             for component in [Component::VcLtl, Component::YyThunks] {
                 let versions = list_cached_versions(component).map_err(|e| anyhow!("{e}"))?;
@@ -193,22 +183,17 @@ fn run_cache(args: CacheArgs) -> Result<()> {
                 }
                 return Ok(());
             }
-            if vc_ltl {
-                if let Some(removed) =
-                    clean_cache(Some(Component::VcLtl)).map_err(|e| anyhow!("{e}"))?
-                {
-                    println!("Removed {}", removed.display());
-                } else {
-                    println!("VC-LTL5 cache is already empty.");
-                }
-            }
-            if yy_thunks {
-                if let Some(removed) =
-                    clean_cache(Some(Component::YyThunks)).map_err(|e| anyhow!("{e}"))?
-                {
-                    println!("Removed {}", removed.display());
-                } else {
-                    println!("YY-Thunks cache is already empty.");
+            for (flag, component) in [
+                (vc_ltl, Component::VcLtl),
+                (yy_thunks, Component::YyThunks),
+            ] {
+                if flag {
+                    if let Some(removed) = clean_cache(Some(component)).map_err(|e| anyhow!("{e}"))?
+                    {
+                        println!("Removed {}", removed.display());
+                    } else {
+                        println!("{component} cache is already empty.");
+                    }
                 }
             }
             Ok(())
@@ -223,24 +208,40 @@ impl ThunkBuilder {
         let arch = if let Ok(arch_from_args) = get_arch_from_args(self.cargo_args.as_slice()) {
             arch_from_args
         } else {
-            let un_arch = self.arch.unwrap_or(get_default_arch()?);
+            let un_arch = match self.arch {
+                Some(a) => a,
+                None => get_default_arch()?,
+            };
             let target = un_arch.rust_target().to_owned();
             self.cargo_args.extend(["--target".to_owned(), target]);
             un_arch
         };
 
-        let vc_ltl_version = resolve_version(Component::VcLtl);
-        let mut vc_ltl = resolve_component(Component::VcLtl, &vc_ltl_version, None)
-            .map_err(|e| anyhow!("{e}"))?;
-
+        // Validate target compatibility before downloading any components.
         let os_lib = os
             .vc_ltl_lib_path(arch)
             .ok_or_else(|| anyhow!("Unsupported VC-LTL5 target: {os} ({arch})"))?;
-        vc_ltl.push(os_lib);
-
+        let os_obj = os
+            .yy_thunks_obj_path(arch)
+            .ok_or_else(|| anyhow!("Unsupported YY-Thunks target: {os} ({arch})"))?;
         let os_version = os
             .subsystem_os_version(arch)
             .ok_or_else(|| anyhow!("Failed to get subsystem OS version for {os} ({arch})"))?;
+
+        let vc_ltl_version = resolve_version(Component::VcLtl);
+        let yy_thunks_version = resolve_version(Component::YyThunks);
+
+        let (vc_ltl_res, thunks_res) = thread::scope(|s| {
+            let h1 = s.spawn(|| resolve_component(Component::VcLtl, &vc_ltl_version, None));
+            let h2 = s.spawn(|| resolve_component(Component::YyThunks, &yy_thunks_version, None));
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+
+        let mut vc_ltl = vc_ltl_res.map_err(|e| anyhow!("{e}"))?;
+        vc_ltl.push(os_lib);
+
+        let mut thunks = thunks_res.map_err(|e| anyhow!("{e}"))?;
+        thunks.push(os_obj);
 
         let is_lib = get_is_lib_from_args(self.cargo_args.as_slice()) || self.lib;
 
@@ -250,27 +251,15 @@ impl ThunkBuilder {
             Some(self.subsystem.unwrap_or(Subsystem::Console))
         };
 
-        let subsystem_args =
-            subsystem.map(|x| format!("-Clink-args=/SUBSYSTEM:{},{}", x, os_version));
-
         let mut rust_flags = vec!["-L".into(), format!("{}", vc_ltl.to_string_lossy())];
 
-        if let Some(args) = subsystem_args {
-            rust_flags.push(args);
-
-            if let Some(Subsystem::Windows) = subsystem {
+        if let Some(sub) = subsystem {
+            rust_flags.push(format!("-Clink-args=/SUBSYSTEM:{},{}", sub, os_version));
+            if let Subsystem::Windows = sub {
                 rust_flags.push("-Clink-args=/ENTRY:mainCRTStartup".into());
             }
         }
 
-        let yy_thunks_version = resolve_version(Component::YyThunks);
-        let mut thunks = resolve_component(Component::YyThunks, &yy_thunks_version, None)
-            .map_err(|e| anyhow!("{e}"))?;
-
-        let os_obj = os
-            .yy_thunks_obj_path(arch)
-            .ok_or_else(|| anyhow!("Unsupported YY-Thunks target: {os} ({arch})"))?;
-        thunks.push(os_obj);
         rust_flags.push(format!("-Clink-args={}", thunks.to_string_lossy()));
 
         let target_dir = format!("./target/win{}_build", os.to_string().to_ascii_lowercase());
@@ -303,25 +292,36 @@ pub struct Thunk {
 
 impl Thunk {
     pub fn run(self) -> Result<()> {
-        let env_key = self.arch.cargo_target_rustflags_env();
-        let existing = env::var(&env_key).unwrap_or_default();
-        let rust_flags = if existing.trim().is_empty() {
-            self.rust_flags.join(" ")
+        // Use CARGO_ENCODED_RUSTFLAGS (ASCII Unit Separator `\x1f`) so paths containing spaces
+        // (e.g. `C:\Users\John Doe\AppData\Local\thunk\...`) are preserved as single arguments.
+        // Because `--target` is always passed in `cargo_args`, Cargo does not apply these flags to
+        // host build scripts or proc-macros.
+        let mut flags: Vec<String> = Vec::new();
+        if let Ok(encoded) = env::var("CARGO_ENCODED_RUSTFLAGS") {
+            if !encoded.is_empty() {
+                flags.extend(encoded.split('\x1f').map(str::to_string));
+            }
         } else {
-            format!("{} {}", existing.trim(), self.rust_flags.join(" "))
-        };
+            let target_key = self.arch.cargo_target_rustflags_env();
+            if let Ok(existing) = env::var(&target_key) {
+                flags.extend(existing.split_whitespace().map(str::to_string));
+            }
+        }
+        flags.extend(self.rust_flags);
+
+        let encoded_flags = flags.join("\x1f");
         let cargo_args = self.cargo_args;
 
         println!(
             "Start to build for Windows {}({}) using VC-LTL and YY-Thunks: ",
             self.os, self.arch,
         );
-        println!(" * {env_key} = {rust_flags}");
+        println!(" * CARGO_ENCODED_RUSTFLAGS = {}", flags.join(" "));
         println!(" * Command = cargo {}", cargo_args.join(" "));
         println!("Cargo Output:");
 
         let status = Command::new("cargo")
-            .env(&env_key, rust_flags)
+            .env("CARGO_ENCODED_RUSTFLAGS", encoded_flags)
             .args(cargo_args)
             .status()?;
 

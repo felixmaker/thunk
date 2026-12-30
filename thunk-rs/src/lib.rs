@@ -73,6 +73,8 @@ pub fn thunk() {
 
     println!("cargo::rerun-if-env-changed={ENV_VAR_CACHE_DIR}");
 
+    let mut yy_os_for_subsystem = selected_yy_thunks_os();
+
     thread::scope(|s| {
         s.spawn(|| {
             let component = Component::VcLtl;
@@ -103,7 +105,7 @@ pub fn thunk() {
                 return;
             }
 
-            let Some(yy_os) = selected_yy_thunks_os() else {
+            let Some(yy_os) = yy_os_for_subsystem else {
                 println!("cargo::warning=YY-Thunks Skipped: Nothing to do!!");
                 return;
             };
@@ -131,33 +133,36 @@ pub fn thunk() {
 
             println!("cargo::rustc-link-arg={}", obj_path.to_string_lossy());
             println!("cargo::warning=YY-Thunks Enabled: {}({})", yy_os, arch);
-
-            // Return if is lib mode
-            if cfg!(feature = "lib") {
-                println!("cargo::warning=Lib Mode Enabled!");
-                return;
-            }
-
-            // Set subsystem
-            let os_version = match yy_os {
-                TargetOs::Win2k if arch == TargetArch::Win32 => ",5.00",
-                TargetOs::WindowsXP => {
-                    if arch == TargetArch::Win32 {
-                        ",5.01"
-                    } else {
-                        ",5.02"
-                    }
-                }
-                _ => "",
-            };
-
-            if cfg!(feature = "subsystem_windows") && env::var("PROFILE").unwrap() != "debug" {
-                println!("cargo::rustc-link-arg=/SUBSYSTEM:WINDOWS{}", os_version);
-                println!("cargo::rustc-link-arg=/ENTRY:mainCRTStartup");
-                println!("cargo::warning=Subsystem is set to WINDOWS");
-            } else {
-                println!("cargo::rustc-link-arg=/SUBSYSTEM:CONSOLE{}", os_version);
-            }
         });
     });
+
+    // Return if is lib mode
+    if cfg!(feature = "lib") {
+        println!("cargo::warning=Lib Mode Enabled!");
+        return;
+    }
+
+    // Set subsystem
+    if yy_os_for_subsystem.is_none() && cfg!(feature = "vc_ltl_only") {
+        yy_os_for_subsystem = Some(vc_ltl_os);
+    }
+    let os_version = match yy_os_for_subsystem {
+        Some(TargetOs::Win2k) if arch == TargetArch::Win32 => ",5.00",
+        Some(TargetOs::WindowsXP) => {
+            if arch == TargetArch::Win32 {
+                ",5.01"
+            } else {
+                ",5.02"
+            }
+        }
+        _ => "",
+    };
+
+    if cfg!(feature = "subsystem_windows") && env::var("PROFILE").unwrap() != "debug" {
+        println!("cargo::rustc-link-arg=/SUBSYSTEM:WINDOWS{}", os_version);
+        println!("cargo::rustc-link-arg=/ENTRY:mainCRTStartup");
+        println!("cargo::warning=Subsystem is set to WINDOWS");
+    } else {
+        println!("cargo::rustc-link-arg=/SUBSYSTEM:CONSOLE{}", os_version);
+    }
 }

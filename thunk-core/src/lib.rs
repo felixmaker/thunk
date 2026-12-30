@@ -2,6 +2,8 @@ use std::env;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "native-download")]
 mod native;
@@ -38,6 +40,8 @@ pub const ENV_VAR_YY_THUNKS_URL: &str = "YY_THUNKS_URL";
 pub const ENV_VAR_VC_LTL_VERSION: &str = "VC_LTL_DOWNLOAD_VERSION";
 pub const ENV_VAR_YY_THUNKS_VERSION: &str = "YY_THUNKS_DOWNLOAD_VERSION";
 pub const ENV_VAR_CACHE_DIR: &str = "THUNK_CACHE_DIR";
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressedType {
@@ -145,25 +149,6 @@ pub enum TargetOs {
 }
 
 impl TargetOs {
-    pub fn parse(text: &str) -> Self {
-        match text.to_lowercase().as_str() {
-            "windows 2000" | "win2k" | "2000" | "2k" | "5.0" => TargetOs::Win2k,
-            "windows xp" | "winxp" | "xp" | "5.1" | "5.2" | "2600" | "3790" | "2003" => {
-                TargetOs::WindowsXP
-            }
-            "windows vista" | "winvista" | "vista" | "6.0" | "6000" | "2008" => {
-                TargetOs::WindowsVista
-            }
-            "windows 7" | "win7" | "7" | "6.1" | "7600" | "2008r2" => TargetOs::Windows7,
-            "windows 8" | "win8" | "8" | "6.2" | "9200" | "2012" => TargetOs::Windows8,
-            "windows 10" | "win10" | "10" | "10240" | "2016" | "2019" => TargetOs::Windows10,
-            "windows 10 20h1" | "win10 20h1" | "20h1" | "19041" | "2020" => {
-                TargetOs::Windows10_20H1
-            }
-            _ => TargetOs::WindowsXP,
-        }
-    }
-
     pub fn vc_ltl_lib_path(self, arch: TargetArch) -> Option<PathBuf> {
         match (self, arch) {
             (TargetOs::Win2k | TargetOs::WindowsXP, TargetArch::Win32) => {
@@ -244,6 +229,31 @@ impl TargetOs {
     }
 }
 
+impl FromStr for TargetOs {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.to_lowercase().as_str() {
+            "windows 2000" | "win2k" | "2000" | "2k" | "5.0" => Ok(TargetOs::Win2k),
+            "windows xp" | "winxp" | "xp" | "5.1" | "5.2" | "2600" | "3790" | "2003" => {
+                Ok(TargetOs::WindowsXP)
+            }
+            "windows vista" | "winvista" | "vista" | "6.0" | "6000" | "2008" => {
+                Ok(TargetOs::WindowsVista)
+            }
+            "windows 7" | "win7" | "7" | "6.1" | "7600" | "2008r2" => Ok(TargetOs::Windows7),
+            "windows 8" | "win8" | "8" | "6.2" | "9200" | "2012" => Ok(TargetOs::Windows8),
+            "windows 10" | "win10" | "10" | "10240" | "2016" | "2019" => Ok(TargetOs::Windows10),
+            "windows 10 20h1" | "win10 20h1" | "20h1" | "19041" | "2020" => {
+                Ok(TargetOs::Windows10_20H1)
+            }
+            _ => Err(format!(
+                "Unknown target OS {text:?}. Expected one of: win2k, xp, vista, win7, win8, win10, 20h1"
+            )),
+        }
+    }
+}
+
 impl fmt::Display for TargetOs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -258,12 +268,6 @@ impl fmt::Display for TargetOs {
     }
 }
 
-impl From<String> for TargetOs {
-    fn from(value: String) -> Self {
-        Self::parse(&value)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetArch {
     Win32,
@@ -272,15 +276,6 @@ pub enum TargetArch {
 }
 
 impl TargetArch {
-    pub fn parse(text: &str) -> Self {
-        match text.to_ascii_lowercase().as_str() {
-            "win32" | "32" | "x86" | "86" | "i686" | "x32" => TargetArch::Win32,
-            "64" | "x64" | "x86_64" | "x8664" | "amd64" => TargetArch::X64,
-            "arm" | "aarch64" | "arm64" => TargetArch::ARM64,
-            _ => TargetArch::Win32,
-        }
-    }
-
     pub fn from_rust_target(host: &str) -> Result<Self, String> {
         match host.to_ascii_lowercase().as_str() {
             "i686-pc-windows-msvc" => Ok(TargetArch::Win32),
@@ -304,6 +299,21 @@ impl TargetArch {
     }
 }
 
+impl FromStr for TargetArch {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.to_ascii_lowercase().as_str() {
+            "win32" | "32" | "x86" | "86" | "i686" | "x32" => Ok(TargetArch::Win32),
+            "64" | "x64" | "x86_64" | "x8664" | "amd64" => Ok(TargetArch::X64),
+            "arm" | "aarch64" | "arm64" => Ok(TargetArch::ARM64),
+            _ => Err(format!(
+                "Unknown target architecture {text:?}. Expected one of: x86, x64, arm64"
+            )),
+        }
+    }
+}
+
 impl fmt::Display for TargetArch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -314,24 +324,22 @@ impl fmt::Display for TargetArch {
     }
 }
 
-impl From<String> for TargetArch {
-    fn from(value: String) -> Self {
-        Self::parse(&value)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subsystem {
     Windows,
     Console,
 }
 
-impl Subsystem {
-    pub fn parse(subsystem: &str) -> Self {
+impl FromStr for Subsystem {
+    type Err = String;
+
+    fn from_str(subsystem: &str) -> Result<Self, Self::Err> {
         match subsystem.to_lowercase().as_ref() {
-            "window" | "windows" | "win" | "w" | "gui" | "g" | "ui" | "u" => Self::Windows,
-            "console" | "command" | "line" | "c" => Self::Console,
-            _ => Self::Console,
+            "window" | "windows" | "win" | "w" | "gui" | "g" | "ui" | "u" => Ok(Self::Windows),
+            "console" | "command" | "line" | "c" => Ok(Self::Console),
+            _ => Err(format!(
+                "Unknown subsystem {subsystem:?}. Expected one of: console, windows"
+            )),
         }
     }
 }
@@ -345,10 +353,23 @@ impl fmt::Display for Subsystem {
     }
 }
 
-impl From<String> for Subsystem {
-    fn from(value: String) -> Self {
-        Self::parse(&value)
+/// Validates a component version string to prevent path traversal and invalid filenames.
+pub fn validate_version(version: &str) -> Result<(), String> {
+    if version.is_empty() {
+        return Err("Version string must not be empty".to_string());
     }
+    if version.starts_with('.') || version.contains("..") {
+        return Err(format!("Invalid version string {version:?}"));
+    }
+    if !version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    {
+        return Err(format!(
+            "Invalid version string {version:?}: only ASCII alphanumeric and '._+-' are allowed"
+        ));
+    }
+    Ok(())
 }
 
 /// Returns the user-level global cache directory for thunk components.
@@ -388,6 +409,12 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
+fn unique_temp_path(parent: &Path, base_name: &str, suffix: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    parent.join(format!("{base_name}.{pid}.{seq}.{suffix}"))
+}
+
 struct TempDirGuard(PathBuf);
 
 impl Drop for TempDirGuard {
@@ -402,11 +429,15 @@ pub fn resolve_version(component: Component) -> String {
 }
 
 /// Returns the expected path in the global cache directory for a given component and version.
+/// Returns `None` if no cache directory can be determined or if `version` fails validation.
 pub fn component_cache_path(component: Component, version: &str) -> Option<PathBuf> {
+    validate_version(version).ok()?;
     cache_dir().map(|dir| dir.join(component.cache_subdir()).join(version))
 }
 
-/// Downloads and extracts a component into `target_dir` atomically using a sibling temp directory.
+/// Downloads and extracts a component into `target_dir` atomically using a unique sibling temp
+/// directory. When `force` is true and `target_dir` already exists, moves the old directory aside
+/// before swapping in the new one and rolls back on failure.
 pub fn install_to_dir(
     component: Component,
     version: &str,
@@ -414,6 +445,8 @@ pub fn install_to_dir(
     target_dir: &Path,
     force: bool,
 ) -> Result<PathBuf, String> {
+    validate_version(version)?;
+
     if !force && target_dir.exists() {
         return Ok(target_dir.to_path_buf());
     }
@@ -431,33 +464,47 @@ pub fn install_to_dir(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("Invalid target directory name: {:?}", target_dir))?;
-    let tmp_dir = parent.join(format!("{}.tmp", file_name));
-    let _ = fs::remove_dir_all(&tmp_dir);
+    let tmp_dir = unique_temp_path(parent, file_name, "tmp");
     let _guard = TempDirGuard(tmp_dir.clone());
 
     download_and_extract(url, parent, &tmp_dir, component.compressed_type())?;
 
+    let mut backup_dir = None;
     if force && target_dir.exists() {
-        fs::remove_dir_all(target_dir).map_err(|e| {
+        let backup = unique_temp_path(parent, file_name, "old.tmp");
+        fs::rename(target_dir, &backup).map_err(|e| {
             format!(
-                "Failed to remove existing cache directory {:?}: {e}",
+                "Failed to move existing cache directory {:?} aside: {e}",
                 target_dir
             )
         })?;
+        backup_dir = Some(backup);
     }
 
-    fs::rename(&tmp_dir, target_dir).or_else(|err| {
-        if target_dir.exists() {
-            Ok(())
-        } else {
-            Err(format!(
-                "Failed to move extracted archive from {:?} to {:?}: {err}",
-                tmp_dir, target_dir
-            ))
+    match fs::rename(&tmp_dir, target_dir) {
+        Ok(()) => {
+            if let Some(backup) = backup_dir {
+                let _ = fs::remove_dir_all(&backup);
+            }
+            Ok(target_dir.to_path_buf())
         }
-    })?;
-
-    Ok(target_dir.to_path_buf())
+        Err(err) => {
+            if let Some(backup) = backup_dir {
+                let _ = fs::rename(&backup, target_dir);
+                Err(format!(
+                    "Failed to replace cache directory {:?}: {err}",
+                    target_dir
+                ))
+            } else if target_dir.exists() {
+                Ok(target_dir.to_path_buf())
+            } else {
+                Err(format!(
+                    "Failed to move extracted archive from {:?} to {:?}: {err}",
+                    tmp_dir, target_dir
+                ))
+            }
+        }
+    }
 }
 
 /// Resolves a component directory for building.
@@ -465,8 +512,8 @@ pub fn install_to_dir(
 /// Precedence:
 /// 1. Explicit env var (`VC_LTL` / `YY_THUNKS`)
 /// 2. Global cache dir (`<cache_dir>/<component>/<version>`)
-/// 3. Optional `fallback_dir` (e.g. Cargo `OUT_DIR`) if global cache dir is unavailable or fails
-///    to be created.
+/// 3. Optional `fallback_dir` (e.g. Cargo `OUT_DIR`) if global cache dir is unavailable or not
+///    writable.
 ///
 /// If not already cached, downloads and extracts into the chosen cache directory.
 pub fn resolve_component(
@@ -479,6 +526,8 @@ pub fn resolve_component(
             return Ok(PathBuf::from(path));
         }
     }
+
+    validate_version(version)?;
 
     let url_override = env::var(component.env_url()).ok().filter(|u| !u.is_empty());
 
@@ -497,15 +546,20 @@ pub fn resolve_component(
         }
     }
 
-    // 3. Download into global cache (preferred) or fallback directory
+    // 3. Download into global cache if writable, otherwise fall back to fallback_dir
     if let Some(global_path) = component_cache_path(component, version) {
-        return install_to_dir(
-            component,
-            version,
-            url_override.as_deref(),
-            &global_path,
-            false,
-        );
+        let can_use_global = global_path
+            .parent()
+            .is_some_and(|parent| fs::create_dir_all(parent).is_ok());
+        if can_use_global || fallback_dir.is_none() {
+            return install_to_dir(
+                component,
+                version,
+                url_override.as_deref(),
+                &global_path,
+                false,
+            );
+        }
     }
 
     let fallback = fallback_dir.ok_or_else(|| {
@@ -578,7 +632,9 @@ pub fn normalize_version(tag: &str) -> String {
 #[cfg(feature = "native-download")]
 pub fn fetch_latest_version(component: Component) -> Result<String, String> {
     let tag = native::fetch_latest_tag(component.latest_release_api_url())?;
-    Ok(normalize_version(&tag))
+    let version = normalize_version(&tag);
+    validate_version(&version)?;
+    Ok(version)
 }
 
 #[cfg(not(feature = "native-download"))]
@@ -607,6 +663,54 @@ mod tests {
         assert_eq!(parse_tag_name_from_json(sample).as_deref(), Some("v5.3.1"));
         assert_eq!(normalize_version("v5.3.1"), "5.3.1");
         assert_eq!(normalize_version("1.1.9"), "1.1.9");
+    }
+
+    #[test]
+    fn test_validate_version() {
+        assert!(validate_version("5.3.1").is_ok());
+        assert!(validate_version("5.2.2-Beta2").is_ok());
+        assert!(validate_version("1.1.9+build1").is_ok());
+
+        assert!(validate_version("").is_err());
+        assert!(validate_version("..").is_err());
+        assert!(validate_version("../evil").is_err());
+        assert!(validate_version("5.3/1").is_err());
+        assert!(validate_version("5.3\\1").is_err());
+        assert!(validate_version(".hidden").is_err());
+        assert!(validate_version("5.3 1").is_err());
+    }
+
+    #[test]
+    fn test_unique_temp_path() {
+        let parent = Path::new("/tmp");
+        let a = unique_temp_path(parent, "5.3.1", "tmp");
+        let b = unique_temp_path(parent, "5.3.1", "tmp");
+        assert_ne!(a, b);
+        assert!(a.to_string_lossy().ends_with(".tmp"));
+        assert!(b.to_string_lossy().ends_with(".tmp"));
+    }
+
+    #[test]
+    fn test_from_str_rejects_unknown() {
+        assert!("win11".parse::<TargetOs>().is_err());
+        assert!("arm32".parse::<TargetArch>().is_err());
+        assert!("invalid".parse::<Subsystem>().is_err());
+        assert_eq!("xp".parse::<TargetOs>().unwrap(), TargetOs::WindowsXP);
+        assert_eq!("win2k".parse::<TargetOs>().unwrap(), TargetOs::Win2k);
+        assert_eq!("x86".parse::<TargetArch>().unwrap(), TargetArch::Win32);
+        assert_eq!("windows".parse::<Subsystem>().unwrap(), Subsystem::Windows);
+    }
+
+    #[test]
+    fn test_install_to_dir_rejects_invalid_version() {
+        let err = install_to_dir(
+            Component::VcLtl,
+            "../evil",
+            None,
+            Path::new("/tmp/thunk-test-invalid"),
+            false,
+        );
+        assert!(err.is_err());
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub fn download_and_extract(
     let _guard = TempFileGuard(archive_path);
 
     let curl_status = Command::new("curl")
-        .args(["-Lkf", "-o", &archive_name, url])
+        .args(["-Lf", "-o", &archive_name, url])
         .current_dir(out_dir)
         .status()
         .map_err(|e| format!("curl is needed to download binaries: {e}"))?;
